@@ -1,5 +1,6 @@
 use appshots::ax;
 mod delivery;
+mod focus;
 mod permissions;
 mod shortcut;
 mod smoke;
@@ -28,8 +29,24 @@ use std::{
 };
 use ui::{MenuAction, Ui};
 
+enum Route {
+    Assistant(delivery::Ticket),
+    Manual(Destination),
+    NoAssistant,
+}
+
+impl Route {
+    fn destination(&self) -> Destination {
+        match self {
+            Self::Assistant(ticket) => ticket.destination,
+            Self::Manual(destination) => *destination,
+            Self::NoAssistant => Destination::OtherApps,
+        }
+    }
+}
+
 struct Pending {
-    destination: Destination,
+    route: Route,
     source: String,
     version: isize,
     preview: bool,
@@ -46,7 +63,7 @@ struct Pending {
 
 impl Pending {
     fn start(
-        destination: Destination,
+        route: Route,
         image_only: bool,
         preview: bool,
         allow_hold: bool,
@@ -68,7 +85,7 @@ impl Pending {
             })
         });
         Ok(Self {
-            destination,
+            route,
             source: name,
             version,
             preview,
@@ -226,6 +243,7 @@ fn copy(
 }
 
 struct App {
+    focus: focus::Focus,
     ui: Ui,
     shortcut: Shortcut,
     pending: Option<Pending>,
@@ -234,15 +252,19 @@ struct App {
 
 impl App {
     fn tick(&mut self) {
+        let recent = self.focus.recent();
+        if self.pending.is_none() {
+            self.ui.set_target(recent.map(|client| client.destination));
+        }
         let action = self.ui.poll(&mut self.shortcut);
-        let menu_request = action == Some(MenuAction::Capture);
+        let menu_request = matches!(action, Some(MenuAction::Capture | MenuAction::Copy(_)));
         let shortcut = self.shortcut.pressed();
         if let Some(delivery) = &self.delivery {
             match delivery.try_recv() {
                 Ok(Ok(message)) => self.ui.show(&message, 3),
                 Ok(Err(message)) => {
                     self.ui.show(message, 5);
-                    if !Grants::current().ready(self.ui.destination()) {
+                    if !Grants::current().ready() {
                         self.ui.open_setup();
                     }
                 }
@@ -251,6 +273,11 @@ impl App {
             }
             self.delivery = None;
         } else if let Some(pending) = &mut self.pending {
+            if let Some(MenuAction::Copy(destination)) = action
+                && pending.gesture == Gesture::Recording
+            {
+                pending.route = Route::Manual(destination);
+            }
             if let Err(message) = pending.advance(
                 &self.shortcut,
                 shortcut || menu_request,
@@ -289,8 +316,14 @@ impl App {
                 self.ui.open_setup();
                 return;
             }
+            let route = match action {
+                Some(MenuAction::Copy(dest)) => Route::Manual(dest),
+                _ => recent.cloned().map_or(Route::NoAssistant, |client| {
+                    Route::Assistant(delivery::Ticket::prepare(client))
+                }),
+            };
             match Pending::start(
-                self.ui.destination(),
+                route,
                 self.ui.image_only(),
                 self.ui.previews(),
                 shortcut && !menu_request && self.ui.hold_video(),
@@ -305,12 +338,13 @@ impl App {
     fn finish(&mut self, pending: Pending, shot: Shot) {
         let Pending {
             source,
-            destination,
+            route,
             version,
             preview,
             image_only,
             ..
         } = pending;
+        let destination = route.destination();
         if NSPasteboard::generalPasteboard().changeCount() != version {
             self.ui.show("Skipped capture · Clipboard changed", 4);
             return;
@@ -338,8 +372,9 @@ impl App {
         thread::spawn(move || {
             autoreleasepool(|_| {
                 let result = copy(shot, destination, version).and_then(|(version, description)| {
-                    if destination.bundle().is_some() {
-                        delivery::start(destination, version)?
+                    if let Route::Assistant(ticket) = route {
+                        ticket
+                            .paste(version)
                             .recv()
                             .map_err(|_| "Copied · Delivery interrupted")??;
                         Ok(format!(
@@ -347,8 +382,13 @@ impl App {
                             destination.name()
                         ))
                     } else {
+                        let hint = if matches!(route, Route::NoAssistant) {
+                            "No recent assistant · Paste manually"
+                        } else {
+                            "⌘V to paste"
+                        };
                         Ok(format!(
-                            "✓  {source} · Copied {description}{fallback}    ⌘V to paste"
+                            "✓  {source} · Copied {description}{fallback} · {hint}"
                         ))
                     }
                 });
@@ -387,7 +427,7 @@ fn main() {
     let mut shortcut = Shortcut::default();
     let restored = shortcut.restore();
     let mut ui = Ui::new(mtm, &shortcut);
-    if !Grants::current().ready(ui.destination()) {
+    if !Grants::current().ready() {
         ui.setup_on_launch();
     } else if restored.is_err() {
         ui.show("Shortcut unavailable · Using both Command keys", 5);
@@ -400,6 +440,7 @@ fn main() {
         ui.show(&format!("AppShots ready    {}{hint}", shortcut.label()), 3);
     }
     let state = RefCell::new(App {
+        focus: focus::Focus::new(),
         ui,
         shortcut,
         pending: None,

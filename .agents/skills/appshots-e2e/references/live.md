@@ -8,7 +8,9 @@ from the page and checkout so the assistant cannot read the answer key.
 The visible token is painted on a canvas. The other is its accessible label.
 Use the guide's separate browser fixture for a real text selection.
 
-Use the camera menu to choose the destination. Turn Image Only off and
+Focus the intended desktop chat, then the fixture. Check **Auto-paste** in
+the camera menu names the expected app. Keep that chat stable through delivery.
+For manual tests use **Copy Window** or **Stop and Copy**. Turn Image Only off and
 Preview Before Sharing on. Verify the foreground process and fixture title
 immediately before triggering. With native event automation, the default
 chord uses left and right Command device bits. Send flags-changed events
@@ -52,7 +54,7 @@ messages and input echoes.
 
 ## Terminal agents
 
-Choose Terminal Agent and confirm that focus stays on the fixture. Validate
+Choose **Copy Window Paths** or **Stop and Copy Paths** and confirm that focus stays on the fixture. Validate
 the copied reference against the two private files from this run. Run the
 same pair check. Use the [guide's CLI commands](../../../../COMPATIBILITY.md#repeat-the-independent-receipt-test)
 in an empty temporary directory with the verified line and question as one

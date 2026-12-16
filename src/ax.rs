@@ -111,7 +111,7 @@ impl Element {
         Some([x, y, w, h])
     }
 
-    pub(crate) fn document(&self, key: &str) -> Option<String> {
+    pub fn document(&self, key: &str) -> Option<String> {
         let value = self.attribute(key)?;
         if let Some(url) = value.downcast_ref::<CFURL>() {
             return Some(url.string().to_string());

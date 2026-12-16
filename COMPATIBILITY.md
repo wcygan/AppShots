@@ -31,7 +31,7 @@ and versions need their own receipt check.
 
 **Antigravity** accepted the image but dropped Markdown with paired file
 URLs. Its profile therefore pastes paths for pairs and raw PNG for a
-screenshot alone. **Terminal Agent** always copies paths and never types
+screenshot alone. **Copy Window Paths** always copies paths and never types
 into a terminal. Paste into an agent's prompt with access to the same
 filesystem. A remote process or restricted sandbox may be unable to read
 the temporary directory. Use a file-capable client in that case.
@@ -73,7 +73,7 @@ and a separate Accessibility-only marker. Give each visual state and tone
 enough time to distinguish. Keep the answer key outside the client workspace.
 Disable the microphone for any external test. ScreenCaptureKit can include
 other tabs or windows of the same app, so use a dedicated source process.
-Never change system volume. Use **Other Apps** for the first pass.
+Never change system volume. Use **Stop and Copy** for the first pass.
 
 Hold the shortcut for ½ second, release, interact with the fixture and press
 the shortcut again. Check that the border stays up, passes clicks through,
@@ -166,7 +166,7 @@ content, clipboard contents, AX dumps and screenshots out of logs.
 1. Start a fresh chat in an empty workspace outside this repository. Use a
    model that can read images and files. Avoid giving it this guide or the
    fixture source. Clear any previous synthetic attachments from the draft.
-2. Select the destination in AppShots. Turn **Image Only** off and
+2. Focus the intended chat, then the fixture. Check **Auto-paste** in the menu. Turn **Image Only** off and
    **Preview Before Sharing** on. Run
    `open -a "Google Chrome" tests/fixtures/delivery.html` from the checkout.
    Use a clean browser window with only the fixture visible. Press both
@@ -178,7 +178,7 @@ content, clipboard contents, AX dumps and screenshots out of logs.
    Cancel if any unrelated content appears. Verify Cancel leaves the
    clipboard unchanged, then repeat and approve.
 4. Verify two matching filenames in the draft, or one line containing
-   both absolute paths. For Terminal Agent paste the line into the agent
+   both absolute paths. For a CLI use **Copy Window Paths** and paste the line into the agent
    prompt yourself. Verify no message has been submitted. Add this question
    without either answer and send only the verified synthetic data.
 
@@ -189,7 +189,7 @@ content, clipboard contents, AX dumps and screenshots out of logs.
 5. Require both answers in order. A thumbnail, filename, paste confirmation
    or upload count alone cannot establish this. Repeat with fresh tokens
    for a client that might remember the previous test. Restore the original
-   destination and preview setting afterward.
+   focus and preview setting afterward.
 
 For CLI automation, pass the verified synthetic reference plus the question
 as **one quoted argument** in a disposable working directory. Never evaluate
@@ -247,28 +247,23 @@ documents named `Example.txt`.
 | Both files exist but one disappears | Compare the private pasteboard test, draft and model receipt. Try local paths only if the client can read files. |
 | Model cannot read a path | Check local file tools, sandbox scope, host and 24-hour retention. Retest with a fresh capture. |
 
+## Automatic targeting in 0.5.0
+
+The camera menu shows the most recently focused supported desktop app.
+Tested on macOS 26.5.2 with T3 Code, Codex, Claude and Antigravity.
+An unrelated source preserved each selection. Launching on the fixture with
+an old saved T3 preference copied locally. Both manual copy actions preserved
+focus. During a synthetic recording, switching from T3 to Claude left the
+MP4 and Markdown in T3 once and kept Claude as the next target.
+
+A separate test build mapped the T3 profile to a disposable two-window
+AppKit fixture. Changing windows during preview produced “Chat changed.”
+Quitting during preview produced “Last assistant unavailable” and cleared
+the target. Both left the fixture PNG and Markdown on the clipboard.
+These checks cover routing and draft delivery. The earlier model results above are separate.
+
 ## Add a client
 
-1. Prove ingestion first with **Other Apps · Copy Only** and the two-token
-   fixture. If paired file URLs fail, test **Terminal Agent · Copy Paths**.
-   Record both outcomes. Keep the PNG and Markdown format unchanged.
-2. Add the profile in [destination.rs](src/destination.rs) with a stable
-   preference key, name, bundle ID, `ALL` entry and `uses_paths` policy for
-   pairs and image-only captures. A missing bundle means copy-only.
-   Check menu labels in [ui.rs](src/ui.rs) and add routing and grant tests.
-3. For auto-paste, inspect only synthetic UI metadata. Scope
-   [is_editor](src/delivery.rs) to the right bundle, role and composer.
-   T3 uses `composer-tiptap`, Codex a ProseMirror editor under its composer
-   parent, Claude a tiptap/ProseMirror editor with a known placeholder or
-   wrapper, and Antigravity an AXTextArea inside `surface-composer-card`.
-   Avoid generic editable fields, search boxes, embedded terminals and
-   transcript editors. Preserve the PID, window, focus, modifier and clipboard
-   checks. Request at most one paste. Never add Return or a send action.
-4. If the new app also needs Electron accessibility as a capture source,
-   check the opt-in list in [context.rs](src/context.rs). Keep capture
-   independent of the chosen destination. For another CLI, reuse Terminal
-   Agent and add its version query to [run.sh](run.sh).
-5. Run formatting, Clippy, tests, the signed build and both diagnostics.
-   Test empty and populated drafts, focus changes, clipboard changes,
-   missing composers, image-only and paired receipt. Update this guide with
-   versions and limitations only for combinations actually exercised.
+Follow the [harness guide](.agents/skills/appshots-compat-research/references/harnesses.md)
+for transport experiments, bundle registration, composer recognition, CLI
+support and regression checks. Record the version and evidence for each stage.

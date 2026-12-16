@@ -22,7 +22,7 @@ size and repeat in a working native editor such as TextEdit in plain text mode.
 
 1. Focus A. Select lines 3–5 exactly, including the two leading spaces,
    blank line, tab and Unicode. Stop before the final newline. Capture with
-   **Other Apps · Copy Only**, **Image Only** off. Inspect the PNG and use
+   **Copy Window**, **Image Only** off. Inspect the PNG and use
    the file URLs from this capture to identify its Markdown.
 2. Run `"$probe" score "$case_dir" A "$markdown"`. Record each result.
    If no Markdown exists, report image-only and locate the reason below.

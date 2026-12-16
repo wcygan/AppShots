@@ -55,6 +55,8 @@ pub fn run() {
     }
     .unwrap()
     .to_vec();
+    let focus = crate::focus::Focus::new();
+    let ticket = delivery::Ticket::prepare(focus.client(t3).unwrap());
     let board = NSPasteboard::generalPasteboard();
     clipboard::copy_pair(
         &board,
@@ -63,18 +65,17 @@ pub fn run() {
         board.changeCount(),
     )
     .unwrap();
-    let result =
-        delivery::start(clipboard::Destination::T3Code, board.changeCount()).and_then(|rx| {
-            let start = Instant::now();
-            while start.elapsed() < Duration::from_secs(15) {
-                if let Ok(result) = rx.try_recv() {
-                    return result;
-                }
-                NSRunLoop::currentRunLoop()
-                    .runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.05));
+    let result = (move || {
+        let rx = ticket.paste(board.changeCount());
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(15) {
+            if let Ok(result) = rx.try_recv() {
+                return result;
             }
-            Err("Test timed out")
-        });
+            NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.05));
+        }
+        Err("Test timed out")
+    })();
     match result {
         Ok(()) => {
             println!("Verified T3 composer focus and posted one paste");

@@ -29,7 +29,8 @@ mkdir -p "$out"
 stage=$(mktemp -d "$out/.build.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 app="$stage/AppShots.app"
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp assets/AppShots.icns "$app/Contents/Resources/"
 cp Info.plist "$app/Contents/Info.plist"
 install -m 755 "$CARGO_TARGET_DIR/release/appshots" "$app/Contents/MacOS/AppShots"
 timestamp=--timestamp=none

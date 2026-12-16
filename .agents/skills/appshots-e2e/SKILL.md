@@ -40,7 +40,8 @@ Run the helpers with `--help` for usage. From the checkout, set
    Chrome's strip regression and a native editor with whitespace and Unicode.
    Check actual pixels and Markdown. Exercise focus changes, image-only fallback,
    preview cancellation, clipboard changes, shortcut settings and relevant
-   displays or Spaces. Keep capture-only cases in copy mode.
+   displays or Spaces. Use **Copy Window** or **Stop and Copy** for local tests.
+   For routing changes, run the [focus matrix](../appshots-compat-research/references/harnesses.md#verify-routing-and-monitor-changes).
 3. For live receipt, follow [the driver notes](references/live.md). Drive the real
    shortcut. Verify each draft before submitting, then independently score
    the new reply. A successful paste alone cannot establish model access.

@@ -52,7 +52,7 @@ the first point where observed behavior differs.
 | Missing or clipped red outline | [Indicator](../../../src/ui/indicator.rs). Inspect the display separately. The click-through panel follows the window's display and stays outside the MP4. Check rounded corners, camera clearance and Spaces. |
 | Choppy or short recording | [Stream and encoder](../../../src/video.rs). H.264 is capped at 24 fps and 1920 × 1200. Static windows may emit very few frames. Check decoded changes and duration before treating low frame counts as a bug. |
 | Missing speech, sound or sync | [Microphone](../../../src/video/microphone.rs) and [mixer](../../../src/video/audio.rs). App sound can include other windows of the same app. The default input and app audio share one 48 kHz mono AAC track. Check menu choices, grants, received samples and clock alignment. Isolate inputs in separate runs. |
-| Files missing in a client | [Clipboard](../../../src/clipboard.rs), [destinations](../../../src/destination.rs) and [delivery](../../../src/delivery.rs). Check the private MP4 and optional Markdown, clipboard change count, client representation and independent model receipt. |
+| Files missing in a client | [Clipboard](../../../src/clipboard.rs), [destinations](../../../src/destination.rs) and [delivery](../../../src/delivery.rs). Focus the harness before the source. Switching assistants mid-recording affects the next capture only. Check the private MP4 and optional Markdown, clipboard change count, client representation and independent model receipt. |
 
 For a reproduction, use [the video checks](../../../COMPATIBILITY.md#video-and-audio-in-040)
 and [the synthetic movie checker](../appshots-e2e/scripts/movie). Keep real

@@ -1,7 +1,7 @@
 mod indicator;
 mod options;
 mod setup;
-use crate::permissions::{Grants, Permission};
+use crate::permissions::Permission;
 use crate::shortcut::Shortcut;
 use appshots::capture::Target;
 use appshots::clipboard::Destination;
@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum MenuAction {
     Capture,
+    Copy(Destination),
     Discard,
 }
 
@@ -28,28 +29,12 @@ struct MenuState {
     action: Cell<Option<MenuAction>>,
     setup: OnceCell<Setup>,
     show_setup: Cell<bool>,
-    destinations: Vec<(Destination, Retained<NSMenuItem>)>,
     preview: Retained<NSMenuItem>,
     configure: Cell<bool>,
     image_only: Retained<NSMenuItem>,
     hold_video: Retained<NSMenuItem>,
     app_audio: Retained<NSMenuItem>,
     mic: Retained<NSMenuItem>,
-}
-
-impl MenuState {
-    fn destination(&self) -> Destination {
-        self.destinations
-            .iter()
-            .find(|(_, entry)| entry.state() == NSControlStateValueOn)
-            .map(|(d, _)| *d)
-            .unwrap_or(Destination::T3Code)
-    }
-    fn select(&self, destination: Destination) {
-        for (d, entry) in &self.destinations {
-            entry.setState((*d == destination).into());
-        }
-    }
 }
 
 define_class!(
@@ -71,21 +56,14 @@ define_class!(
             self.ivars().action.set(Some(MenuAction::Discard));
         }
 
-        #[unsafe(method(selectDestination:))]
-        fn select_destination(&self, sender: &NSMenuItem) {
-            let Some((dest, _)) = self.ivars().destinations.iter().find(|(_, item)| sender == &**item) else {
-                return;
-            };
-            self.ivars().select(*dest);
-            if !Grants::current().ready(*dest) {
-                self.ivars().show_setup.set(true);
-            }
-            // SAFETY: NSString is a property-list value copied by NSUserDefaults.
-            unsafe {
-                NSUserDefaults::standardUserDefaults().setObject_forKey(
-                    Some(&NSString::from_str(dest.key())), ns_string!("Destination"),
-                )
-            };
+        #[unsafe(method(copyWindow:))]
+        fn copy_window(&self, _sender: &AnyObject) {
+            self.ivars().action.set(Some(MenuAction::Copy(Destination::OtherApps)));
+        }
+
+        #[unsafe(method(copyPaths:))]
+        fn copy_paths(&self, _sender: &AnyObject) {
+            self.ivars().action.set(Some(MenuAction::Copy(Destination::Terminal)));
         }
 
         #[unsafe(method(configureShortcut:))]
@@ -171,6 +149,10 @@ define_class!(
 pub struct Ui {
     item: Retained<NSStatusItem>,
     capture_item: Retained<NSMenuItem>,
+    copy_item: Retained<NSMenuItem>,
+    paths_item: Retained<NSMenuItem>,
+    target_item: Retained<NSMenuItem>,
+    target: Option<Destination>,
     discard_item: Retained<NSMenuItem>,
     actions: Retained<Actions>,
     status: Retained<NSMenuItem>,
@@ -194,16 +176,15 @@ impl Ui {
         let status = NSMenuItem::new(mtm);
         status.setTitle(ns_string!("AppShots"));
         menu.addItem(&status);
+        let target_item = NSMenuItem::new(mtm);
+        target_item.setTitle(ns_string!("Copy only · Focus an assistant to enable paste"));
+        menu.addItem(&target_item);
         menu.addItem(&NSMenuItem::separatorItem(mtm));
 
         let choices = MenuState {
             action: Cell::new(None),
             setup: OnceCell::new(),
             show_setup: Cell::new(false),
-            destinations: Destination::ALL
-                .into_iter()
-                .map(|d| (d, NSMenuItem::new(mtm)))
-                .collect(),
             preview: NSMenuItem::new(mtm),
             configure: Cell::new(false),
             image_only: NSMenuItem::new(mtm),
@@ -212,20 +193,8 @@ impl Ui {
             mic: NSMenuItem::new(mtm),
         };
         let defaults = NSUserDefaults::standardUserDefaults();
-        let saved = defaults
-            .stringForKey(ns_string!("Destination"))
-            .map(|s| s.to_string());
-        let legacy = if defaults.boolForKey(ns_string!("UseGenericClipboard")) {
-            Destination::OtherApps
-        } else {
-            Destination::T3Code
-        };
-        choices.select(
-            Destination::ALL
-                .into_iter()
-                .find(|d| Some(d.key()) == saved.as_deref())
-                .unwrap_or(legacy),
-        );
+        let copy_item = NSMenuItem::new(mtm);
+        let paths_item = NSMenuItem::new(mtm);
         let capture_item = NSMenuItem::new(mtm);
         let discard_item = NSMenuItem::new(mtm);
         let login = NSMenuItem::new(mtm);
@@ -301,22 +270,17 @@ impl Ui {
             toggle.setTarget(Some(&actions));
             menu.addItem(toggle);
             menu.addItem(&NSMenuItem::separatorItem(mtm));
-            menu.addItem(&NSMenuItem::sectionHeaderWithTitle(
-                ns_string!("Paste destination"),
-                mtm,
-            ));
-            for (dest, entry) in &actions.ivars().destinations {
-                let mode = match dest {
-                    Destination::Terminal => "Copy Paths",
-                    Destination::OtherApps => "Copy Only",
-                    Destination::Antigravity => "Paste Paths",
-                    _ => "Auto-paste",
-                };
-                entry.setTitle(&NSString::from_str(&format!("{} · {mode}", dest.name())));
-                entry.setAction(Some(sel!(selectDestination:)));
-                entry.setTarget(Some(&actions));
-                menu.addItem(entry);
-            }
+            copy_item.setTitle(ns_string!("Copy Window"));
+            copy_item.setAction(Some(sel!(copyWindow:)));
+            copy_item.setTarget(Some(&actions));
+            menu.addItem(&copy_item);
+            paths_item.setTitle(ns_string!("Copy Window Paths"));
+            paths_item.setToolTip(Some(ns_string!(
+                "Copy local file paths for a terminal agent without switching apps."
+            )));
+            paths_item.setAction(Some(sel!(copyPaths:)));
+            paths_item.setTarget(Some(&actions));
+            menu.addItem(&paths_item);
             menu.addItem(&NSMenuItem::separatorItem(mtm));
             menu.addItemWithTitle_action_keyEquivalent(
                 ns_string!("Change Shortcut…"),
@@ -346,6 +310,10 @@ impl Ui {
             item,
             actions,
             capture_item,
+            copy_item,
+            paths_item,
+            target_item,
+            target: None,
             discard_item,
             status,
             notice: None,
@@ -369,11 +337,26 @@ impl Ui {
     // The recording keeps the destination, audio and binding from key-down.
     // Avoid offering controls that cannot affect the active capture.
     fn recording_menu(&self, active: bool) {
+        self.copy_item.setTitle(if active {
+            ns_string!("Stop and Copy")
+        } else {
+            ns_string!("Copy Window")
+        });
+        self.paths_item.setTitle(if active {
+            ns_string!("Stop and Copy Paths")
+        } else {
+            ns_string!("Copy Window Paths")
+        });
         if let Some(menu) = self.item.menu(self.actions.mtm()) {
             for entry in menu.itemArray().iter() {
                 if entry == self.discard_item {
                     entry.setHidden(!active);
-                } else if entry != self.status && entry != self.capture_item {
+                } else if entry != self.status
+                    && entry != self.capture_item
+                    && entry != self.copy_item
+                    && entry != self.paths_item
+                    && entry != self.target_item
+                {
                     entry.setHidden(active);
                 }
             }
@@ -473,13 +456,20 @@ impl Ui {
         if state.show_setup.replace(false) {
             self.open_setup();
         } else if let Some(setup) = state.setup.get() {
-            setup.poll(state.destination());
+            setup.poll();
         }
         state.action.take()
     }
 
-    pub fn destination(&self) -> Destination {
-        self.actions.ivars().destination()
+    pub fn set_target(&mut self, next: Option<Destination>) {
+        if self.target != next {
+            self.target = next;
+            let title = next.map_or_else(
+                || "Copy only · Focus an assistant to enable paste".into(),
+                |dest| format!("Auto-paste · {}", dest.name()),
+            );
+            self.target_item.setTitle(&NSString::from_str(&title));
+        }
     }
 
     pub fn image_only(&self) -> bool {
@@ -491,7 +481,7 @@ impl Ui {
             .ivars()
             .setup
             .get_or_init(|| Setup::new(&self.actions))
-            .show(self.destination());
+            .show();
     }
 
     pub fn setup_on_launch(&self) {

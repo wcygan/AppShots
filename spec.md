@@ -9,18 +9,17 @@ without you having to describe the screen or copy passages by hand.
 
 The product reference is [OpenAI's Appshots](https://learn.chatgpt.com/docs/appshots).
 We want the same frontmost-window capture experience across chat apps,
-desktop coding tools, and terminal agents. Choose a destination in the menu
-bar. AppShots needs no account, model, or connection to a chat service.
+desktop coding tools, and terminal agents. AppShots needs no account, model, or connection to a chat service.
 
-## Using AppShots 0.4.0
+## Using AppShots 0.5.0
 
 Run `sh run.sh` on macOS 14.4 or later to build, sign and restart the menu bar
 app. Finish any capture first. When switching from ad hoc signing, macOS
 may ask for Accessibility and Screen Recording once more.
 
-1. Click the camera icon and check **Paste destination**. **T3 Code ·
-   Auto-paste** is selected by default. AppShots remembers the selection.
-   Open the intended chat in the selected desktop client.
+1. Focus your intended chat in T3 Code, Codex, Claude or Antigravity.
+   The camera menu shows **Auto-paste** and the most recently focused
+   supported app. Other apps leave that choice alone.
    If a required permission is missing at launch, **Setup & Repair…**
    opens automatically. Click **Allow…** for Screen Recording to capture
    a window and for Accessibility to read text and paste into a composer. Approve
@@ -30,11 +29,24 @@ may ask for Accessibility and Screen Recording once more.
    or choose **Capture Window** from the menu. If Screen Recording is
    missing, AppShots opens setup. Refocus the source and repeat the
    shortcut after granting access.
-3. Release the keys. With the default destination, AppShots writes two
-   file URLs to the clipboard together, activates T3 Code, focuses its
-   composer and requests one paste. Check the draft before sending.
+3. Release the keys. AppShots puts the capture on the clipboard,
+   activates the assistant, focuses its composer and requests one paste.
+   Check the draft before sending.
    AppShots never submits a message. A receiving app may save or upload
    attachments as soon as they enter a draft.
+
+Automatic routing is the only policy. AppShots starts with the frontmost
+app if supported and ignores old destination settings. It remembers one
+process in memory. If no assistant has been focused since launch or the
+last one quit, the capture stays on the clipboard for manual paste.
+AppShots never launches a replacement or falls back to an earlier assistant.
+
+The shortcut fixes the recipient at the start of a tap or hold. AppShots
+checks the window, composer and available title, document and page URL
+before pasting. A detected change stops delivery. Apps that reuse all these
+identifiers across chats can hide a conversation change. Keep the intended
+chat open. Focusing another assistant during preview or recording selects it
+for the next capture, even when AppShots activates the original to paste.
 
 ### Record a window
 
@@ -89,17 +101,18 @@ run off the menu thread.
 - **T3 Code**, **Codex / ChatGPT** and **Claude** auto-paste file pairs.
   **Antigravity** auto-pastes local paths for pairs because the tested
   client dropped the Markdown attachment with file URLs.
-- **Other Apps · Copy Only** copies file URLs for manual paste.
-  **Terminal Agent · Copy Paths** copies a single line of absolute paths
+- **Copy Window** copies a pair as file URLs for manual paste.
+  **Copy Window Paths** copies a single line of absolute paths
   without a trailing newline. Paste it into a local agent that can read
-  the files. Neither copy mode activates a client or requires Accessibility
-  for pixels. AppShots never types into a shell.
+  the files. During recording use **Stop and Copy** or **Stop and Copy Paths**.
+  These one-off actions keep focus and routing history unchanged. Copying
+  pixels only requires Screen Recording. AppShots never types into a shell.
 - **Hold Shortcut to Start Video** is on by default and applies to custom
   shortcuts too. Turn it off to always capture screenshots.
 - **Image Only** suppresses Markdown for either gesture. Audio follows
   the two recording switches. A tap delivers
-  PNG data directly except in Terminal Agent mode. Videos always have a
-  private MP4 file. Antigravity and Terminal Agent use paths for video,
+  PNG data directly except when copying paths. Videos always have a
+  private MP4 file. Antigravity and **Stop and Copy Paths** use paths for video,
   including video without Markdown. The other destinations use file URLs.
 - **Preview Before Sharing** shows the image or playable clip, any Markdown and the delivery
   action before the clipboard changes. Cancel discards the capture. With
@@ -108,8 +121,8 @@ run off the menu thread.
   digits 0–9. A failed registration keeps the current binding. If the
   saved binding is unavailable on launch, both Command keys work for
   that session. **Use Both Command Keys** restores the default. AppShots
-  remembers the shortcut, recording and audio choices, preview, image
-  setting and destination.
+  remembers the shortcut, recording and audio choices, preview and
+  image setting.
 - **Launch at Login** uses macOS Service Management and is off by default.
   Keep the signed app in a stable location. If macOS requests approval,
   use **Approve Launch at Login…** to open Login Items in System Settings.
@@ -167,7 +180,7 @@ clear temporary storage earlier. File URLs and paths stop working when
 files are removed. Copies retained by clipboard managers or receiving apps have
 their own lifetimes.
 
-Screenshot delivery without text to desktop clients uses PNG. Other Apps adds TIFF
+Screenshot delivery without text to desktop clients uses PNG. **Copy Window** adds TIFF
 for native receivers. If Accessibility is missing, more than one client
 instance is running or no composer is recognized, AppShots leaves the
 clipboard ready for manual paste. It checks the process, active window, editor focus, modifier keys
@@ -255,8 +268,9 @@ Application identity on the test Mac.
 
 You select a compiler error in an editor and trigger AppShots. A brief
 confirmation identifies the captured window and whether text was available.
-In T3 Code the draft opens automatically. In copy-only mode the editor
-stays in focus until you switch to a chat and press ⌘V. You type
+If T3 Code was the last assistant you focused, its draft opens automatically.
+With **Copy Window**, the editor stays in focus until you switch to a chat
+and press ⌘V. You type
 “Why does this fail?” The image shows where the error appeared. The context
 contains the exact selection and surrounding text, including any useful
 diagnostics the editor exposed through Accessibility.
@@ -312,13 +326,22 @@ should require neither manual unpacking nor a destination-specific plugin.
   long enough to paste and open them. Explain retention and clipboard
   exposure before enabling automatic cleanup or persistent history.
 
+## Automatic routing acceptance checks
+
+- Start on an unrelated app with a legacy preference. Confirm manual copy.
+- Focus A, B and a source in turn. Confirm B receives one paste. Repeat
+  while switching to A during preview or recording. Confirm A is next.
+- Quit B or change its window during capture. Verify no speculative paste,
+  relaunch or redirection. Test missing and ambiguous composers separately.
+- Check both manual formats preserve focus and the next automatic target.
+
 ## First release acceptance checks
 
 1. With two windows of the same app open, capture one and verify the image,
    selection, title, and text all belong to it. Repeat while changing focus.
 2. Capture a native editor and a browser. Check exact selected text, URL
-   when exposed, and readable context. Confirm copy-only mode keeps focus.
-   In T3 mode, start with a different field focused and verify the image
+   when exposed, and readable context. Confirm **Copy Window** keeps focus.
+   With T3 as the most recent assistant, start with a different field focused and verify the image
    and Markdown each appear once in the current chat draft. Check that
    nothing was sent.
 3. Paste into a file-capable chat in one action. Verify the image is visible

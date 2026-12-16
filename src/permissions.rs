@@ -1,6 +1,5 @@
 //! Non-prompting checks are separate from user-initiated requests and repairs.
 use crate::ax;
-use appshots::clipboard::Destination;
 use objc2_core_graphics::{CGPreflightScreenCaptureAccess, CGRequestScreenCaptureAccess};
 use std::process::Command;
 
@@ -78,8 +77,8 @@ impl Grants {
         }
     }
 
-    pub fn ready(self, destination: Destination) -> bool {
-        self.screen && (self.accessibility || destination.bundle().is_none())
+    pub fn ready(self) -> bool {
+        self.screen && self.accessibility
     }
 }
 
@@ -102,21 +101,17 @@ mod tests {
     }
 
     #[test]
-    fn copy_only_never_requires_accessibility() {
+    fn auto_paste_needs_both_grants() {
         for screen in [false, true] {
             for accessibility in [false, true] {
-                let grants = Grants {
-                    screen,
-                    accessibility,
-                };
-                for destination in Destination::ALL {
-                    let copy_only =
-                        matches!(destination, Destination::OtherApps | Destination::Terminal);
-                    assert_eq!(
-                        grants.ready(destination),
-                        screen && (copy_only || accessibility)
-                    );
-                }
+                assert_eq!(
+                    Grants {
+                        screen,
+                        accessibility
+                    }
+                    .ready(),
+                    screen && accessibility
+                );
             }
         }
     }

@@ -6,14 +6,16 @@
     <string>AppShots</string>
     <key>CFBundleIdentifier</key>
     <string>dev.wcygan.AppShots</string>
+    <key>CFBundleIconFile</key>
+    <string>AppShots.icns</string>
     <key>CFBundleName</key>
     <string>AppShots</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.4.0</string>
+    <string>0.5.0</string>
     <key>CFBundleVersion</key>
-    <string>6</string>
+    <string>7</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.4</string>
     <key>LSUIElement</key>
@@ -23,6 +25,6 @@
     <key>NSMicrophoneUsageDescription</key>
     <string>AppShots includes your voice in window recordings when Microphone is selected in Recording Audio.</string>
     <key>NSAccessibilityUsageDescription</key>
-    <string>AppShots reads text from the captured window and can focus and paste into your selected assistant’s draft. It never sends the message.</string>
+    <string>AppShots reads text from the captured window and can focus and paste into the draft of your most recently focused assistant. It never sends the message.</string>
 </dict>
 </plist>

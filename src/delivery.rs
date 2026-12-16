@@ -1,10 +1,11 @@
 //! Deliver to a recognized desktop composer. Never send Return or retry a paste.
-use crate::ax::{self, Element};
+use crate::{
+    ax::{self, Element},
+    focus::Client,
+};
 use appshots::destination::Destination;
 use objc2::rc::autoreleasepool;
-use objc2_app_kit::{
-    NSApplicationActivationOptions, NSPasteboard, NSRunningApplication, NSWorkspace,
-};
+use objc2_app_kit::{NSPasteboard, NSRunningApplication, NSWorkspace};
 use objc2_core_graphics::{CGEvent, CGEventFlags, CGEventSource, CGEventSourceStateID};
 use objc2_foundation::NSString;
 use std::{
@@ -19,137 +20,195 @@ const LOST_FOCUS: &str = "Copied · Focus changed, paste skipped";
 const CHANGED: &str = "Clipboard changed · Paste skipped";
 const ACCESS: &str = "Copied · Allow AppShots in Accessibility, then retry";
 
-pub fn start(destination: Destination, version: isize) -> Result<Receiver<Outcome>, &'static str> {
-    if !ax::trusted(false) {
-        return Err(ACCESS);
+/// Start binding the recipient at shortcut-down, independently of the source.
+/// AX objects stay on one worker. Dropping the ticket cancels any pending paste.
+pub struct Ticket {
+    pub destination: Destination,
+    version: mpsc::Sender<isize>,
+    result: Receiver<Outcome>,
+}
+
+impl Ticket {
+    pub fn prepare(client: Client) -> Self {
+        let destination = client.destination;
+        let (version, approval) = mpsc::channel();
+        let (done, result) = mpsc::channel();
+        thread::spawn(move || {
+            autoreleasepool(|_| {
+                let recipient = Recipient::resolve(&client);
+                if let Ok(version) = approval.recv() {
+                    let outcome = recipient.and_then(|r| r.deliver(&client, version));
+                    client.finished();
+                    let _ = done.send(outcome);
+                }
+            })
+        });
+        Self {
+            destination,
+            version,
+            result,
+        }
     }
-    let bundle = &NSString::from_str(destination.bundle().ok_or(NO_EDITOR)?);
-    let workspace = NSWorkspace::sharedWorkspace();
-    let running = NSRunningApplication::runningApplicationsWithBundleIdentifier(bundle);
-    if running.len() > 1 {
-        return Err("Copied · Multiple client instances, paste manually");
+
+    pub fn paste(self, version: isize) -> Receiver<Outcome> {
+        let _ = self.version.send(version);
+        self.result
     }
-    let pid = running.firstObject().map(|app| app.processIdentifier());
-    let timeout = if let Some(app) = running.firstObject() {
-        if app.isHidden() {
-            app.unhide();
-        }
-        if !app.isActive() {
-            app.activateWithOptions(NSApplicationActivationOptions::empty());
-        }
-        Duration::from_secs(4)
-    } else {
-        let url = workspace
-            .URLForApplicationWithBundleIdentifier(bundle)
-            .ok_or("Copied · Client isn’t installed")?;
-        if !workspace.openURL(&url) {
-            return Err("Copied · Couldn’t open client");
-        }
-        Duration::from_secs(10)
+}
+
+const UNAVAILABLE: &str = "Copied · Last assistant unavailable or ambiguous · Paste manually";
+const MOVED: &str = "Copied · Chat changed · Paste manually";
+
+fn unique_instance(client: &Client) -> bool {
+    let Some(bundle) = client.destination.bundle() else {
+        return false;
     };
-    let (sender, receiver) = mpsc::channel();
-    // AX calls are synchronous IPC. Keep AppKit's main run loop responsive.
-    thread::spawn(move || {
-        autoreleasepool(|_| {
-            let _ = sender.send(deliver(destination, pid, version, Instant::now() + timeout));
-        })
-    });
-    Ok(receiver)
+    let instances =
+        NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(bundle));
+    !client.app.isTerminated()
+        && instances.len() == 1
+        && instances.firstObject().as_deref() == Some(&*client.app)
 }
 
-fn frontmost(destination: Destination) -> Option<i32> {
-    let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
-    (app.bundleIdentifier()?.to_string() == destination.bundle()?).then(|| app.processIdentifier())
+struct Recipient {
+    app: Element,
+    window: Element,
+    editor: Element,
+    title: Option<String>,
+    document: Option<String>,
+    page: Option<String>,
 }
 
-fn deliver(
-    destination: Destination,
-    expected: Option<i32>,
-    version: isize,
-    deadline: Instant,
-) -> Outcome {
-    let pid = loop {
-        if let Some(pid) = frontmost(destination) {
-            if expected.is_some_and(|p| p != pid) {
+fn current_window(app: &Element) -> Option<Element> {
+    app.element("AXFocusedWindow")
+        .or_else(|| app.element("AXMainWindow"))
+}
+
+impl Recipient {
+    fn resolve(client: &Client) -> Result<Self, &'static str> {
+        if !ax::trusted(false) {
+            return Err(ACCESS);
+        }
+        if !unique_instance(client) {
+            return Err(UNAVAILABLE);
+        }
+        let app = Element::application(client.pid()).ok_or(NO_EDITOR)?;
+        app.enable("AXManualAccessibility");
+        let window = current_window(&app).ok_or(UNAVAILABLE)?;
+        let title = window.string("AXTitle");
+        let document = window.document("AXDocument");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            if let Some(editor) = find_editor(client.destination, &app, &window, deadline) {
+                let page = page_url(&editor);
+                return Ok(Self {
+                    page,
+                    app,
+                    window,
+                    editor,
+                    title,
+                    document,
+                });
+            }
+            if Instant::now() >= deadline {
+                return Err(NO_EDITOR);
+            }
+            thread::sleep(Duration::from_millis(80));
+        }
+    }
+
+    fn unchanged(&self, destination: Destination) -> bool {
+        self.window.string("AXTitle") == self.title
+            && self.window.document("AXDocument") == self.document
+            && self.editor.element("AXWindow").as_ref() == Some(&self.window)
+            && is_editor(destination, &self.editor)
+            && page_url(&self.editor) == self.page
+    }
+
+    fn deliver(self, client: &Client, version: isize) -> Outcome {
+        let destination = client.destination;
+        let pid = client.pid();
+        if !unique_instance(client) {
+            return Err(UNAVAILABLE);
+        }
+        if current_window(&self.app).as_ref() != Some(&self.window) || !self.unchanged(destination)
+        {
+            return Err(MOVED);
+        }
+        if NSPasteboard::generalPasteboard().changeCount() != version {
+            return Err(CHANGED);
+        }
+        client.activate();
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while frontmost(destination) != Some(pid) {
+            if Instant::now() >= deadline || client.app.isTerminated() {
+                return Err("Copied · Couldn’t activate client");
+            }
+            thread::sleep(Duration::from_millis(35));
+        }
+        let Self {
+            ref app,
+            ref window,
+            ref editor,
+            ..
+        } = self;
+        if app.element("AXFocusedWindow").as_ref() != Some(window) || !self.unchanged(destination) {
+            return Err(MOVED);
+        }
+        if app.element("AXFocusedUIElement").as_ref() != Some(editor) {
+            editor.enable("AXFocused");
+        }
+        // Let Chromium finish the focus transition and the user release the chord.
+        // If the field never gains focus, leave the clipboard available for manual paste.
+        let until = deadline.min(Instant::now() + Duration::from_secs(2));
+        loop {
+            thread::sleep(Duration::from_millis(35));
+            if Instant::now() >= until {
+                return Err(NO_EDITOR);
+            }
+            if frontmost(destination) != Some(pid)
+                || app.element("AXFocusedWindow").as_ref() != Some(window)
+            {
                 return Err(LOST_FOCUS);
             }
-            break pid;
+            if NSPasteboard::generalPasteboard().changeCount() != version {
+                return Err(CHANGED);
+            }
+            let flags = CGEventSource::flags_state(CGEventSourceStateID::CombinedSessionState);
+            if !modifiers_clear(flags) {
+                continue;
+            }
+            if app.element("AXFocusedUIElement").as_ref() == Some(editor) {
+                break;
+            }
         }
-        if Instant::now() >= deadline {
-            return Err("Copied · Couldn’t activate client");
-        }
-        thread::sleep(Duration::from_millis(35));
-    };
-    let app = Element::application(pid).ok_or(NO_EDITOR)?;
-    // Electron may defer building its web accessibility tree until requested.
-    app.enable("AXManualAccessibility");
-    let (window, editor) = loop {
-        if Instant::now() >= deadline {
-            return Err(NO_EDITOR);
-        }
-        if frontmost(destination) != Some(pid) {
-            return Err(LOST_FOCUS);
-        }
-        if let Some(window) = app.element("AXFocusedWindow")
-            && let Some(editor) = find_editor(destination, &app, &window, deadline)
-        {
-            break (window, editor);
-        }
-        thread::sleep(Duration::from_millis(90));
-    };
-    if Instant::now() >= deadline
-        || frontmost(destination) != Some(pid)
-        || app.element("AXFocusedWindow").as_ref() != Some(&window)
-    {
-        return Err(LOST_FOCUS);
-    }
-    if app.element("AXFocusedUIElement").as_ref() != Some(&editor) {
-        editor.enable("AXFocused");
-    }
-    // Let Chromium finish the focus transition and the user release the chord.
-    // If the field never gains focus, leave the clipboard available for manual paste.
-    let until = deadline.min(Instant::now() + Duration::from_secs(2));
-    loop {
-        thread::sleep(Duration::from_millis(35));
-        if Instant::now() >= until {
-            return Err(NO_EDITOR);
-        }
-        if frontmost(destination) != Some(pid)
-            || app.element("AXFocusedWindow").as_ref() != Some(&window)
+        let paste_item = paste_menu_item(app);
+        if Instant::now() >= deadline
+            || frontmost(destination) != Some(pid)
+            || app.element("AXFocusedWindow").as_ref() != Some(window)
+            || app.element("AXFocusedUIElement").as_ref() != Some(editor)
+            || editor.flag("AXFocused") != Some(true)
+            || !unique_instance(client)
+            || !self.unchanged(destination)
         {
             return Err(LOST_FOCUS);
         }
         if NSPasteboard::generalPasteboard().changeCount() != version {
             return Err(CHANGED);
         }
-        let flags = CGEventSource::flags_state(CGEventSourceStateID::CombinedSessionState);
-        if !modifiers_clear(flags) {
-            continue;
+        if let Some(item) = paste_item {
+            return item
+                .press()
+                .then_some(())
+                .ok_or("Copied · Paste request failed");
         }
-        if app.element("AXFocusedUIElement").as_ref() == Some(&editor) {
-            break;
-        }
+        paste(pid)
     }
-    let paste_item = paste_menu_item(&app);
-    if Instant::now() >= deadline
-        || frontmost(destination) != Some(pid)
-        || app.element("AXFocusedWindow").as_ref() != Some(&window)
-        || app.element("AXFocusedUIElement").as_ref() != Some(&editor)
-        || editor.flag("AXFocused") != Some(true)
-        || !is_editor(destination, &editor)
-    {
-        return Err(LOST_FOCUS);
-    }
-    if NSPasteboard::generalPasteboard().changeCount() != version {
-        return Err(CHANGED);
-    }
-    if let Some(item) = paste_item {
-        return item
-            .press()
-            .then_some(())
-            .ok_or("Copied · Paste request failed");
-    }
-    paste(pid)
+}
+
+fn frontmost(destination: Destination) -> Option<i32> {
+    let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
+    (app.bundleIdentifier()?.to_string() == destination.bundle()?).then(|| app.processIdentifier())
 }
 
 // Prefer Electron's native Paste action. Use the process-directed shortcut
@@ -191,15 +250,21 @@ fn find_editor(
     // Most composers follow the transcript in the DOM. Search from the end
     // and avoid walking text, terminal content, and other unrelated leaves.
     let mut stack: Vec<_> = window.children().collect();
+    let mut candidate = None;
     for _ in 0..1500 {
         if Instant::now() >= deadline {
             break;
         }
-        let node = stack.pop()?;
+        let Some(node) = stack.pop() else {
+            return candidate;
+        };
         match node.string("AXRole").as_deref() {
             Some("AXTextArea" | "AXTextField" | "AXComboBox") => {
                 if is_editor(destination, &node) {
-                    return Some(node);
+                    if candidate.is_some() {
+                        return None;
+                    }
+                    candidate = Some(node);
                 }
             }
             Some("AXStaticText" | "AXButton" | "AXImage" | "AXLink" | "AXMenuBar") => {}
@@ -252,8 +317,21 @@ fn is_editor(destination: Destination, node: &Element) -> bool {
             role.as_deref() == Some("AXTextArea")
                 && has_ancestor(node, |class| class == "surface-composer-card")
         }
-        _ => false,
+        Destination::OtherApps | Destination::Terminal => false,
     }
+}
+
+// Electron may reuse one native window and editor across conversations.
+fn page_url(editor: &Element) -> Option<String> {
+    let mut parent = editor.element("AXParent");
+    for _ in 0..40 {
+        let node = parent?;
+        if node.string("AXRole").as_deref() == Some("AXWebArea") {
+            return node.document("AXURL");
+        }
+        parent = node.element("AXParent");
+    }
+    None
 }
 
 fn has_ancestor(node: &Element, predicate: impl Fn(&str) -> bool) -> bool {
@@ -300,6 +378,7 @@ fn waits_for_command_and_other_shortcut_modifiers() {
 /// modify focus, or touch the pasteboard. Reuse the real delivery selectors.
 pub fn check_clients() {
     use objc2_foundation::{NSBundle, ns_string};
+    let focus = crate::focus::Focus::new();
     for dest in Destination::ALL {
         let Some(bundle) = dest.bundle() else {
             continue;
@@ -323,21 +402,12 @@ pub fn check_clients() {
         } else if let Some(app) = app {
             if !ax::trusted(false) {
                 "Accessibility missing"
-            } else if let Some(root) = Element::application(app.processIdentifier()) {
-                root.enable("AXManualAccessibility");
-                let deadline = Instant::now() + Duration::from_secs(2);
-                loop {
-                    if let Some(window) = root
-                        .element("AXFocusedWindow")
-                        .or_else(|| root.element("AXMainWindow"))
-                        && find_editor(dest, &root, &window, deadline).is_some()
-                    {
-                        break "composer found";
-                    }
-                    if Instant::now() >= deadline {
-                        break "open a chat or check selector";
-                    }
-                    thread::sleep(Duration::from_millis(100));
+            } else if let Some(client) = focus.client(app) {
+                match Recipient::resolve(&client) {
+                    Ok(recipient) if recipient.unchanged(dest) => "composer found",
+                    Ok(_) => "composer changed",
+                    Err(UNAVAILABLE) => "no unique window",
+                    Err(_) => "open a chat or check selector",
                 }
             } else {
                 "client unavailable"

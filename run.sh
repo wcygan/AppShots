@@ -54,7 +54,8 @@ cleanup() {
 }
 trap cleanup EXIT
 next="$stage/AppShots.app"
-mkdir -p "$next/Contents/MacOS"
+mkdir -p "$next/Contents/MacOS" "$next/Contents/Resources"
+cp assets/AppShots.icns "$next/Contents/Resources/"
 cp Info.plist "$next/Contents/Info.plist"
 install -m 755 "$CARGO_TARGET_DIR/release/appshots" "$next/Contents/MacOS/AppShots"
 codesign --force --entitlements AppShots.entitlements --timestamp=none --sign "$identity" "$next"

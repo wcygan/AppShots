@@ -1,6 +1,6 @@
 ---
 name: appshots-compat-research
-description: Investigate and fix AppShots compatibility gaps on macOS, including missing Zed editor text, noisy or incomplete Accessibility context, wrong windows, and awkward assistant delivery. Use app-specific research and synthetic comparisons to improve the capture experience. Use appshots-e2e for routine regression runs.
+description: Add new AI harnesses, repair most-recent assistant routing, and investigate and fix AppShots compatibility gaps on macOS, including missing Zed editor text, noisy or incomplete Accessibility context, wrong windows, and awkward assistant delivery. Use app-specific research and synthetic comparisons to improve the capture experience. Use appshots-e2e for routine regression runs.
 ---
 
 # Improve AppShots compatibility
@@ -20,6 +20,12 @@ External submission needs explicit authorization. Never send personal
 captures or add automatic submission to AppShots. Keep captured values and
 AX dumps out of logs and fixtures. Restore the user's settings and focus.
 Leave privacy grants and personal documents untouched.
+
+## Add or adapt a harness
+
+Follow [the harness guide](references/harnesses.md) for desktop registration,
+composer selectors, terminal support and focus-switch tests. Prove transport
+before enabling automatic targeting. Keep one routing policy for every app.
 
 ## Find the first loss of information
 

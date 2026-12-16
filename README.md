@@ -1,0 +1,54 @@
+# AppShots
+
+Press **left ⌘ + right ⌘** to paste the frontmost Mac window into your last
+active AI assistant. AppShots pairs a screenshot with readable Markdown drawn
+from macOS Accessibility, including selected text, the page URL and nearby
+content when available. You decide when to send.
+
+<p align="center">
+  <img src="assets/preview.png" width="440" alt="AppShots preview showing a sample API latency chart, its Markdown context, and buttons to paste into T3 Code or cancel">
+</p>
+
+## Capture a window
+
+1. Focus a chat in **T3 Code**, **Codex**, **Claude** or **Antigravity**.
+2. Switch to the window you want to share. Tap both Command keys for a screenshot.
+3. Review the draft and add your question. AppShots never presses Send.
+
+For a **video**, hold both keys for half a second. Release when the red border
+appears, then press both keys again to stop. **Esc** discards the recording.
+Clips run up to 30 seconds and include microphone and app audio by default.
+
+The camera menu shows the next recipient. Use **Copy Window** for other apps
+or **Copy Window Paths** for a local terminal agent. Antigravity receives
+file paths for paired captures. If AppShots can’t identify a safe destination,
+it leaves the capture on the clipboard.
+
+## Build on macOS
+
+This is a source release. You’ll need macOS 14.4 or later, a recent stable
+[Rust toolchain](https://rustup.rs/), Xcode command line tools and an
+**Apple Development** signing identity in Keychain.
+
+```sh
+git clone https://github.com/wcygan/AppShots.git
+cd AppShots
+sh run.sh
+```
+
+The script signs and launches `target/AppShots.app`. Follow **Setup & Repair**
+to allow Screen Recording and Accessibility. Microphone access is optional.
+See [signing and upgrades](spec.md#local-upgrades) if you have multiple identities.
+
+## Before sharing
+
+Turn on **Preview Before Sharing** to inspect captures before they reach the
+clipboard or a draft. Some clients upload attachments immediately. Markdown
+can include off-screen text, and app audio can include other tabs or windows.
+Use **Image Only** to omit Markdown and **Recording Audio** to mute either source.
+
+AppShots runs locally. It cleans up temporary capture files older than 24 hours
+on launch or the next file capture. Clipboard managers and receiving apps may
+keep their own copies.
+
+[Compatibility and testing](COMPATIBILITY.md) · [How it works](spec.md) · [MIT license](LICENSE)

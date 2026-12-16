@@ -1,5 +1,5 @@
 //! A single setup window shared by startup, the camera menu and failed captures.
-use super::{Actions, Destination};
+use super::Actions;
 use crate::permissions::{Grants, Permission};
 use objc2::{
     MainThreadMarker, MainThreadOnly,
@@ -78,7 +78,7 @@ pub(super) struct Setup {
     accessibility: Row,
     relaunch: Retained<NSButton>,
     last_check: Cell<Instant>,
-    last_state: Cell<Option<(Grants, Destination)>>,
+    last_state: Cell<Option<Grants>>,
 }
 
 impl Setup {
@@ -135,37 +135,32 @@ impl Setup {
         }
     }
 
-    pub(super) fn show(&self, destination: Destination) {
-        self.refresh(Grants::current(), destination);
+    pub(super) fn show(&self) {
+        self.refresh(Grants::current());
         NSApplication::sharedApplication(self.window.mtm()).activate();
         self.window.makeKeyAndOrderFront(None);
     }
 
-    pub(super) fn poll(&self, destination: Destination) {
+    pub(super) fn poll(&self) {
         if self.last_check.get().elapsed() < Duration::from_millis(850) {
             return;
         }
         self.last_check.set(Instant::now());
         if self.window.isVisible() {
-            self.refresh(Grants::current(), destination);
+            self.refresh(Grants::current());
         }
     }
 
-    fn refresh(&self, grants: Grants, destination: Destination) {
-        let state = Some((grants, destination));
+    fn refresh(&self, grants: Grants) {
+        let state = Some(grants);
         if self.last_state.replace(state) == state {
             return;
         }
-        let auto = destination.bundle().is_some();
-        let ready = grants.ready(destination);
+        let ready = grants.ready();
         let (title, hint) = if ready {
             (
                 "AppShots is ready",
-                if auto {
-                    "Use your shortcut to paste into the selected assistant."
-                } else {
-                    "Use your shortcut to copy a window to the clipboard."
-                },
+                "Focus an assistant, then capture any window to paste into its draft.",
             )
         } else if !grants.screen {
             (
@@ -180,8 +175,8 @@ impl Setup {
         };
         set_text(&self.heading, title);
         set_text(&self.hint, hint);
-        self.screen.update(grants.screen, true);
-        self.accessibility.update(grants.accessibility, auto);
+        self.screen.update(grants.screen);
+        self.accessibility.update(grants.accessibility);
         self.relaunch.setHidden(ready);
     }
 }
@@ -247,17 +242,12 @@ impl Row {
         }
     }
 
-    fn update(&self, granted: bool, required: bool) {
-        self.allow.setHidden(granted || !required);
-        self.repair.setHidden(granted || !required);
-        self.state.setHidden(!granted && required);
-        set_text(&self.state, if granted { "✓  Allowed" } else { "Optional" });
-        let color = if granted {
-            NSColor::systemGreenColor()
-        } else {
-            NSColor::secondaryLabelColor()
-        };
-        self.state.setTextColor(Some(&color));
+    fn update(&self, granted: bool) {
+        self.allow.setHidden(granted);
+        self.repair.setHidden(granted);
+        self.state.setHidden(!granted);
+        set_text(&self.state, "✓  Allowed");
+        self.state.setTextColor(Some(&NSColor::systemGreenColor()));
         self.state.setFrameOrigin(NSPoint::new(
             486. - self.state.frame().size.width,
             self.state.frame().origin.y,

@@ -1,4 +1,4 @@
-//! Persist stable identifiers independently of labels or menu order.
+//! Resolve supported desktop bundles and their clipboard formats.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Destination {
     T3Code,
@@ -43,20 +43,19 @@ impl Destination {
         }
     }
 
-    pub fn key(self) -> &'static str {
-        match self {
-            Self::OtherApps => "copy",
-            Self::Terminal => "terminal",
-            _ => self.bundle().unwrap(),
-        }
+    pub fn from_bundle(bundle: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|dest| dest.bundle() == Some(bundle))
     }
 }
 
 #[test]
-fn destinations_keep_distinct_keys_and_correct_transports() {
-    let mut keys = std::collections::HashSet::new();
+fn only_supported_desktop_apps_can_be_automatic_targets() {
     for destination in Destination::ALL {
-        assert!(keys.insert(destination.key()));
+        if let Some(bundle) = destination.bundle() {
+            assert_eq!(Destination::from_bundle(bundle), Some(destination));
+        }
         assert_eq!(
             destination.uses_paths(false),
             destination == Destination::Terminal
@@ -69,6 +68,14 @@ fn destinations_keep_distinct_keys_and_correct_transports() {
             )
         );
     }
-    assert_eq!(Destination::T3Code.key(), "com.t3tools.t3code");
-    assert_eq!(Destination::OtherApps.key(), "copy");
+    for other in [
+        "com.apple.Terminal",
+        "com.google.Chrome",
+        "dev.wcygan.AppShots",
+        "copy",
+        "terminal",
+        "",
+    ] {
+        assert_eq!(Destination::from_bundle(other), None);
+    }
 }
