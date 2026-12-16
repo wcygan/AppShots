@@ -3,7 +3,7 @@
 use block2::RcBlock;
 use objc2::runtime::AnyObject;
 use objc2::{AnyThread, rc::Retained};
-use objc2_app_kit::{NSImage, NSWorkspace};
+use objc2_app_kit::{NSImage, NSRunningApplication, NSWorkspace};
 use objc2_core_foundation::{CFDictionary, CFMutableData, CFNumber, CFRetained, CFString, Type};
 use objc2_core_graphics::{CGImage, CGWindowListCopyWindowInfo, CGWindowListOption};
 use objc2_foundation::{
@@ -82,6 +82,11 @@ pub struct Source {
 impl Source {
     pub fn frontmost() -> Option<Self> {
         let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
+        Self::for_app(&app)
+    }
+
+    /// Snapshot all siblings, even when only one particular window is requested.
+    pub fn for_app(app: &NSRunningApplication) -> Option<Self> {
         let windows = Target::windows(app.processIdentifier())?;
         windows.first()?;
         Some(Self {
@@ -95,9 +100,21 @@ impl Source {
             windows,
         })
     }
+
+    pub fn documents(&self) -> impl Iterator<Item = &Target> {
+        self.windows.iter().filter(|w| w.is_document())
+    }
 }
 
 impl Target {
+    pub fn id(&self) -> u32 {
+        self.id
+    }
+
+    pub fn bounds(&self) -> [f64; 4] {
+        self.frame
+    }
+
     pub fn for_pid(pid: i32) -> Option<Self> {
         Self::windows(pid)?.into_iter().find(Self::is_document)
     }

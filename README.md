@@ -1,15 +1,34 @@
 # AppShots
 
+[![A Python server starts in Ghostty. A right split opens and curl gets 503 from /busy, 200 from /health and 404 from /missing. The server logs each request on the left.](assets/ghostty-http.gif)](assets/ghostty-http.mp4)
+
+**Show your teammates what you ran locally.** This automated test starts a
+Python server, splits a Ghostty window and runs three real curl requests.
+AppShots records both panes together so reviewers can match each response
+to the server log. The test checks all three status codes, including the
+two expected errors.
+
+[Watch the full-resolution MP4](assets/ghostty-http.mp4) ·
+[Run the demo on macOS](CLI.md#reproduce-the-demo) ·
+[See the test](tests/fixtures/ghostty_http.py)
+
+## Give a coding agent one window
+
+Use the [experimental CLI](CLI.md) to share a specific Mac window for a
+few minutes. An agent can request screenshots and, if you allow it, short
+silent recordings. AppShots pairs each capture with readable Markdown from
+macOS Accessibility when available. In Ghostty, it labels visible panes
+and skips inactive tabs. Video Markdown describes the start of the clip.
+
+## Capture a window
+
 Press **left ⌘ + right ⌘** to paste the frontmost Mac window into your last
-active AI assistant. AppShots pairs a screenshot with readable Markdown drawn
-from macOS Accessibility, including selected text, the page URL and nearby
-content when available. You decide when to send.
+active AI assistant. The Markdown can include selected text, the page URL
+and nearby content. You decide when to send.
 
 <p align="center">
   <img src="assets/preview.png" width="440" alt="AppShots preview showing a sample API latency chart, its Markdown context, and buttons to paste into T3 Code or cancel">
 </p>
-
-## Capture a window
 
 1. Focus a chat in **T3 Code**, **Codex**, **Claude**, **GitHub Copilot** or **Antigravity**.
 2. Switch to the window you want to share. Tap both Command keys for a screenshot.

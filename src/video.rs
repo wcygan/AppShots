@@ -4,7 +4,7 @@ mod audio;
 mod microphone;
 use crate::{
     capture::{Target, WindowConfig},
-    clipboard,
+    files,
 };
 use audio::{Audio, Packet, Source};
 pub use audio::{AudioReport, AudioSources};
@@ -54,7 +54,7 @@ pub struct Clip {
 
 impl Clip {
     pub fn path(&self) -> PathBuf {
-        clipboard::attachment_path(&self.dir, "mp4")
+        files::attachment_path(&self.dir, "mp4")
     }
 }
 
@@ -395,6 +395,32 @@ pub fn record(
     commands: &Receiver<Command>,
     requested: AudioSources,
 ) -> Result<Clip> {
+    record_inner(target, commands, requested, LIMIT, None)
+}
+
+/// Signal readiness only after the first frame was accepted by the encoder.
+pub fn record_silent(
+    target: Target,
+    commands: &Receiver<Command>,
+    limit: Duration,
+    ready: mpsc::Sender<()>,
+) -> Result<Clip> {
+    record_inner(
+        target,
+        commands,
+        AudioSources::NONE,
+        limit.min(LIMIT),
+        Some(ready),
+    )
+}
+
+fn record_inner(
+    target: Target,
+    commands: &Receiver<Command>,
+    requested: AudioSources,
+    limit: Duration,
+    mut ready: Option<mpsc::Sender<()>>,
+) -> Result<Clip> {
     let (tx, rx) = mpsc::channel();
     target.with_window(move |result| {
         let _ = tx.send(result.map(Settings));
@@ -404,8 +430,8 @@ pub fn record(
         .map_err(|_| START)??;
     // SAFETY: The target supplied a private configuration with native pixel size.
     let (w, h) = unsafe { dimensions(settings.1.width(), settings.1.height()) };
-    let dir = clipboard::private_dir()?;
-    let path = clipboard::attachment_path(&dir, "mp4");
+    let dir = files::private_dir()?;
+    let path = files::attachment_path(&dir, "mp4");
     check_start(commands)?;
     let stream = Stream::start(settings, w, h, requested.app)?;
     let start = Instant::now();
@@ -438,7 +464,7 @@ pub fn record(
         if stream.output.ivars().failed.load(Ordering::Acquire) {
             return Err(LOST);
         }
-        if start.elapsed() >= LIMIT {
+        if start.elapsed() >= limit {
             break;
         }
         if let (Some(first), Some(audio)) = (first, &mut encoder.audio) {
@@ -465,6 +491,9 @@ pub fn record(
                 });
                 if !encoder.input.appendSampleBuffer(&frame.0) {
                     return Err(ENCODE);
+                }
+                if let Some(sender) = ready.take() {
+                    sender.send(()).map_err(|_| CANCELLED)?;
                 }
                 last = Some(frame);
             }

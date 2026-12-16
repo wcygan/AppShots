@@ -28,9 +28,10 @@ impl Element {
         })
     }
 
-    pub(crate) fn ghostty(&self) -> Editor {
-        let selection = self
-            .attribute("AXSelectedText")
+    pub(crate) fn ghostty(&self, focused: bool) -> Editor {
+        let selection = focused
+            .then(|| self.attribute("AXSelectedText"))
+            .flatten()
             .and_then(|v| Some(prefix(v.downcast_ref::<CFString>()?)))
             .filter(|s| !s.is_empty());
         let mut result = Editor {
@@ -42,7 +43,7 @@ impl Element {
             && let Some(raw) = self.attribute("AXValue")
             && let Some(value) = raw.downcast_ref::<CFString>()
             && self.ghostty_scroll() == Some(scroll)
-            && let Some((text, cut)) = scroll.output(value)
+            && let Some((text, cut)) = scroll.output(value, focused)
             && result.selections.iter().all(|s| text.contains(s))
         {
             result.context = Some(text);
@@ -53,7 +54,7 @@ impl Element {
 }
 
 impl Scroll {
-    fn output(self, value: &CFString) -> Option<(String, bool)> {
+    fn output(self, value: &CFString, focused: bool) -> Option<(String, bool)> {
         if self.size.is_some()
             && value.length() <= MAX_HISTORY_UNITS
             && let Some(text) = slice(value, 0..value.length(), false)
@@ -61,6 +62,11 @@ impl Scroll {
             && output.len() <= CONTEXT as usize
         {
             return Some((output.to_owned(), output.len() != text.len()));
+        }
+        // An endpoint excerpt may contain offscreen lines. Reserve that
+        // fallback for the focused terminal, never an adjacent split.
+        if !focused {
+            return None;
         }
         match self.position {
             0. | 1. => endpoint(value, self.position == 1.),
@@ -86,7 +92,9 @@ impl Scroll {
             return None;
         }
         if total == height {
-            return (self.position == 0.).then_some(text);
+            // A native tab bar resize can leave the scrollbar at 1
+            // even though the document still fits the whole pane.
+            return matches!(self.position, 0. | 1.).then_some(text);
         }
         let lines = text.split('\n').count();
         // At 1x and 2x a cell spans whole or half points. Allow the
@@ -94,8 +102,17 @@ impl Scroll {
         let pitch = (2. * total / lines as f64).floor() / 2.;
         let hidden = (total - height) / pitch;
         let offset = self.position * hidden;
+        // Extra vertical padding can look like a missing soft break.
+        // At an endpoint the first or last row anchors the excerpt, so
+        // allow one extra row of padding. In the middle that ambiguity
+        // can shift the entire viewport.
+        let padding_limit = if matches!(self.position, 0. | 1.) {
+            2. * pitch + 4.
+        } else {
+            pitch + 4.
+        };
         if pitch < 1.
-            || total - pitch * lines as f64 >= pitch + 4.
+            || total - pitch * lines as f64 >= padding_limit
             || hidden.fract() != 0.
             || hidden >= lines as f64
             || (offset - offset.round()).abs() > 1e-6
@@ -175,7 +192,7 @@ mod tests {
         for start in 0..=207 {
             let view = scroll(start as f64 / 207.);
             assert_eq!(
-                view.output(&buffer),
+                view.output(&buffer, true),
                 Some((lines[start..start + 34].join("\n"), true))
             );
         }
@@ -189,7 +206,15 @@ mod tests {
             ..scroll(0.)
         };
         assert_eq!(
-            full.output(&CFString::from_str(&screen)),
+            full.output(&CFString::from_str(&screen), true),
+            Some((screen.clone(), false))
+        );
+        let restored = Scroll {
+            position: 1.,
+            ..full
+        };
+        assert_eq!(
+            restored.output(&CFString::from_str(&screen), false),
             Some((screen, false))
         );
         let short = Scroll {
@@ -201,19 +226,41 @@ mod tests {
     }
 
     #[test]
+    fn padded_unfocused_split_reads_only_the_last_screenful() {
+        let lines: Vec<_> = (1..=243).map(|i| format!("row {i}")).collect();
+        let buffer = CFString::from_str(&lines.join("\n"));
+        // 21 point cells with custom padding, before and after a tab bar appears.
+        for (height, count) in [(397., 17), (361., 16)] {
+            let pane = Scroll {
+                position: 1.,
+                size: Some(([540., height], [540., height + (243 - count) as f64 * 21.])),
+            };
+            assert_eq!(
+                pane.output(&buffer, false),
+                Some((lines[243 - count..].join("\n"), true))
+            );
+        }
+    }
+
+    #[test]
     fn ambiguous_history_never_substitutes_a_prefix_for_a_middle_page() {
         let view = scroll(107. / 207.);
         let text = format!("{}end", "line\n".repeat(240));
         let buffer = CFString::from_str(&text);
-        assert_eq!(scroll(0.5).output(&buffer), None); // Between two rows.
-        assert_eq!(Scroll { size: None, ..view }.output(&buffer), None);
+        assert_eq!(scroll(0.5).output(&buffer, true), None); // Between two rows.
+        assert_eq!(Scroll { size: None, ..view }.output(&buffer, true), None);
         let wrapped = text.replacen("line", &"x".repeat(110), 1);
-        assert_eq!(view.output(&CFString::from_str(&wrapped)), None);
+        assert_eq!(view.output(&CFString::from_str(&wrapped), true), None);
         let inconsistent = text.replacen('\n', "", 1);
-        assert_eq!(view.output(&CFString::from_str(&inconsistent)), None);
+        assert_eq!(view.output(&CFString::from_str(&inconsistent), true), None);
         let large = CFString::from_str(&"line\n".repeat(30_000));
-        assert_eq!(view.output(&large), None);
-        assert_eq!(scroll(1.).output(&large).unwrap().0.lines().count(), 20);
+        assert_eq!(view.output(&large, true), None);
+        assert_eq!(scroll(1.).output(&large, false), None);
+        assert_eq!(scroll(0.).output(&large, false), None);
+        assert_eq!(
+            scroll(1.).output(&large, true).unwrap().0.lines().count(),
+            20
+        );
     }
 
     #[test]

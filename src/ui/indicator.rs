@@ -1,7 +1,9 @@
 //! A transparent, nonactivating panel around the display showing the pinned
 //! window. The recorder's single-window filter never includes this panel.
-use super::*;
-use appshots::capture::Target;
+use crate::capture::Target;
+use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained};
+use objc2_app_kit::*;
+use objc2_foundation::{NSPoint, NSRect, NSSize};
 
 define_class!(
     // SAFETY: The view has no extra state and draws only on the main thread.
@@ -80,7 +82,7 @@ impl Edge {
     }
 }
 
-pub(super) struct Indicator {
+pub struct Indicator {
     panel: Retained<NSPanel>,
 }
 

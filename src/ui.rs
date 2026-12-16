@@ -1,4 +1,4 @@
-mod indicator;
+use appshots::indicator;
 mod options;
 mod setup;
 use crate::permissions::{Grants, Permission};

@@ -3,4 +3,7 @@ pub mod capture;
 pub mod clipboard;
 pub mod context;
 pub mod destination;
+pub mod files;
+#[path = "ui/indicator.rs"]
+pub mod indicator;
 pub mod video;

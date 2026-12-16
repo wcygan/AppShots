@@ -201,19 +201,24 @@ The set is limited to 16 ranges and 12 KiB of selected text. Changed,
 overlapping, incomplete or excessive sets are omitted and the context is
 marked incomplete.
 
-In Ghostty, the screenshot shows the window and the terminal text comes
-from the focused pane. AppShots keeps the explicit selection and tries to
-include the screenful of output you're looking at, up to 8 KiB. It reads
-the scroll position and dimensions twice without moving the terminal.
-When the whole buffer fits, it can include the bottom status line. With
-scrollback it estimates visible rows from the pane and history heights.
-The estimate can include off-screen text. Rapid output can outrun
-Ghostty's cached text.
+In Ghostty, capture the visible panes of the selected tab in the chosen
+window. Skip inactive tabs and panes hidden by split zoom. Check the window,
+ancestor path, scroll area bounds and hit at each pane's center before and
+after reading. If the layout changes during the read, omit uncertain text.
+Label split panes in screen order with their relative positions and mark
+the focused pane. Only that pane contributes an explicit selection.
+
+Read the scroll position and dimensions twice per pane without moving the
+terminal. Include up to 8 KiB of output per pane within the window budget.
+When the whole buffer fits, include the bottom status line. With scrollback,
+estimate visible rows from the pane and history heights. This can include
+off-screen text. Rapid output can outrun Ghostty's cached text.
 
 If the rows don't line up, the screenful exceeds the limit or the history
-exceeds 131,072 UTF-16 units, AppShots keeps up to 20 lines at a confirmed
-top or bottom. In the middle it keeps only the selection as terminal text.
-Select the relevant lines when output wraps or the scrollbar is disabled.
+exceeds 131,072 UTF-16 units, omit the uncertain output from nonfocused
+panes. For the focused pane keep up to 20 lines at a confirmed top or
+bottom. In the middle keep only its selection. Select the relevant lines
+when output wraps or the scrollbar is disabled.
 
 AppShots clips scroll areas to the viewport, prefers visible rows in tables
 and outlines, suppresses redundant labels and places secondary controls last.
@@ -410,6 +415,41 @@ It does not publish a release. Keep the development build separate. A
 different signing requirement may require fresh macOS permissions.
 The local ZIP was verified. Notarization still needs a Developer ID
 Application identity on the test Mac.
+
+## Local agent CLI prototype
+
+The [CLI](CLI.md) is an independent executable. Only the menu shortcut
+selects the frontmost source automatically. A trusted operator starts a
+foreground CLI share by PID or bundle ID and, when ambiguous, window ID.
+Hold one running application and one window ID for the share. Do not
+activate a window, touch the pasteboard, route to a chat or upload results.
+
+Serve on-demand requests over a Unix socket in an owner-only directory.
+The socket is shared by local processes with access to that directory.
+There is no per-agent authentication. The host uses its launcher's macOS
+permissions. Never prompt for or change them during a request. Expire the
+share after five minutes by default, at most thirty. Close, interruption
+or loss of the eligible window ends the share and discards session files.
+
+Use the original window for pixels, including when covered. Match the
+requested ID against the application's Accessibility windows. When the
+optional ID bridge or text is unavailable, keep the pinned pixels and
+report the omission. Never substitute the focused sibling. Other controls,
+selections and protection checks use the same extraction rules as a tap.
+A tab or document switch in one window can change subsequent captures.
+
+A share can disable text. Video requires an explicit opt-in, always excludes
+audio and uses the red outline. Signal readiness after accepting a frame.
+Stop at the requested limit of one to thirty seconds or earlier on request.
+A recording ID permits collecting or discarding just that clip. Markdown
+describes the initial state. Keep the menu app's audio and routing settings
+independent.
+
+Verify with two overlapping, identically titled synthetic windows. Check
+independent markers, concurrent clients, permission limits, focus-independent
+capture, silent motion, expiry, interruption and cleanup. Verify model
+receipt separately with authorization. See the
+[CLI results](COMPATIBILITY.md#agent-cli-prototype).
 
 ## A typical capture
 
