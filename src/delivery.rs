@@ -112,7 +112,7 @@ pub(super) struct Recipient {
     identity: EditorIdentity,
 }
 
-// Electron can reuse an editor across conversations. Keep the actual web
+// A web view can reuse an editor across conversations. Keep the actual web
 // area as well as its URL, and require an unprotected path to this window.
 #[derive(PartialEq)]
 struct EditorIdentity {
@@ -121,7 +121,12 @@ struct EditorIdentity {
     url: Option<String>,
 }
 
-fn identity(editor: &Element, window: &Element, deadline: Instant) -> Option<EditorIdentity> {
+fn identity(
+    destination: Destination,
+    editor: &Element,
+    window: &Element,
+    deadline: Instant,
+) -> Option<EditorIdentity> {
     if editor.element("AXWindow").as_ref() != Some(window) {
         return None;
     }
@@ -130,11 +135,20 @@ fn identity(editor: &Element, window: &Element, deadline: Instant) -> Option<Edi
         return None;
     }
     let url = path.page.as_ref().and_then(|p| p.document("AXURL"));
+    if destination == Destination::GitHubCopilot && !copilot_page(path.in_main, url.as_deref()) {
+        return None;
+    }
     (!editor.unresponsive() && Instant::now() < deadline).then_some(EditorIdentity {
         role: path.role,
         page: path.page,
         url,
     })
+}
+
+// Copilot hosts its own UI in Tauri. Never target a repository preview,
+// sign-in page or embedded browser just because it contains a message box.
+fn copilot_page(in_main: bool, url: Option<&str>) -> bool {
+    in_main && url.is_some_and(|url| url.starts_with("tauri://localhost/"))
 }
 
 fn current_window(app: &Element) -> Option<Element> {
@@ -166,7 +180,8 @@ impl Recipient {
         // One search at the shortcut. A composer that appears after
         // a completed, empty search could belong to a newly opened chat.
         let editor = find_editor(client.destination, &app, &window, deadline)?.ok_or(NO_EDITOR)?;
-        let identity = identity(&editor, &window, deadline).ok_or(INCOMPLETE)?;
+        let identity =
+            identity(client.destination, &editor, &window, deadline).ok_or(INCOMPLETE)?;
         Ok(Self {
             identity,
             app,
@@ -181,7 +196,8 @@ impl Recipient {
         self.window.string("AXTitle") == self.title
             && self.window.document("AXDocument") == self.document
             && is_editor(destination, &self.editor)
-            && identity(&self.editor, &self.window, deadline).as_ref() == Some(&self.identity)
+            && identity(destination, &self.editor, &self.window, deadline).as_ref()
+                == Some(&self.identity)
     }
 
     pub(super) fn deliver(
@@ -495,7 +511,35 @@ fn matches_composer(destination: Destination, node: &Element, role: &str) -> boo
         Destination::Antigravity => {
             role == "AXTextArea" && has_ancestor(node, |class| class == "surface-composer-card")
         }
+        Destination::GitHubCopilot => {
+            // The Send button changes to Stop during a turn. Both new and
+            // existing chats keep the context picker beside the message box.
+            role == "AXTextArea"
+                && node.string("AXTitle").as_deref() == Some("Message")
+                && node.element("AXParent").is_some_and(|parent| {
+                    parent.children().take(32).any(|item| {
+                        item.string("AXRole").as_deref() == Some("AXPopUpButton")
+                            && item
+                                .string("AXTitle")
+                                .is_some_and(|s| s.starts_with("Add context"))
+                    })
+                })
+        }
         Destination::OtherApps | Destination::Terminal => false,
+    }
+}
+
+#[test]
+fn copilot_requires_its_own_main_web_view() {
+    assert!(copilot_page(true, Some("tauri://localhost/")));
+    assert!(copilot_page(true, Some("tauri://localhost/session/one")));
+    assert!(!copilot_page(false, Some("tauri://localhost/")));
+    for url in [
+        None,
+        Some("https://localhost/"),
+        Some("tauri://localhost.example/"),
+    ] {
+        assert!(!copilot_page(true, url));
     }
 }
 

@@ -48,6 +48,9 @@ matching Markdown, or one reference line for Antigravity. Verify both names
 in the receiving UI. T3 can expose one Remove button for the PNG and
 a separate “File attachment” button inside the editor for the Markdown.
 Check both names within the same composer, excluding the transcript.
+In GitHub Copilot, look for the PNG name on the Remove button and the
+Markdown filename inside the Message field. The latter appears inline.
+Check model receipt separately in a fresh Computer chat.
 Run `"$qa/challenge" pair "$page" "$png"` against that capture. This checks
 the two tokens and cannot certify that the rest of the window is private.
 

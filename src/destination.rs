@@ -5,16 +5,18 @@ pub enum Destination {
     Codex,
     Claude,
     Antigravity,
+    GitHubCopilot,
     OtherApps,
     Terminal,
 }
 
 impl Destination {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::T3Code,
         Self::Codex,
         Self::Claude,
         Self::Antigravity,
+        Self::GitHubCopilot,
         Self::OtherApps,
         Self::Terminal,
     ];
@@ -28,6 +30,7 @@ impl Destination {
             Self::Codex => "Codex / ChatGPT",
             Self::Claude => "Claude",
             Self::Antigravity => "Antigravity",
+            Self::GitHubCopilot => "GitHub Copilot",
             Self::OtherApps => "Other Apps",
             Self::Terminal => "Terminal Agent",
         }
@@ -39,6 +42,7 @@ impl Destination {
             Self::Codex => Some("com.openai.codex"),
             Self::Claude => Some("com.anthropic.claudefordesktop"),
             Self::Antigravity => Some("com.google.antigravity"),
+            Self::GitHubCopilot => Some("com.github.githubapp"),
             Self::OtherApps | Self::Terminal => None,
         }
     }
@@ -52,6 +56,10 @@ impl Destination {
 
 #[test]
 fn only_supported_desktop_apps_can_be_automatic_targets() {
+    assert_eq!(
+        Destination::from_bundle("com.github.githubapp"),
+        Some(Destination::GitHubCopilot)
+    );
     for destination in Destination::ALL {
         if let Some(bundle) = destination.bundle() {
             assert_eq!(Destination::from_bundle(bundle), Some(destination));
@@ -71,6 +79,8 @@ fn only_supported_desktop_apps_can_be_automatic_targets() {
     for other in [
         "com.apple.Terminal",
         "com.google.Chrome",
+        "com.github.GitHubClient",
+        "com.github.githubapp.helper",
         "dev.wcygan.AppShots",
         "copy",
         "terminal",

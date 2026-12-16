@@ -12,13 +12,16 @@ use std::time::Instant;
 enum Scope {
     Window,
     Web,
+    Copilot,
     Pdf,
     Layout,
 }
 
 impl Scope {
     fn for_tree(tree: &Tree) -> Self {
-        if tree.provider.browser() {
+        if tree.provider == Provider::Copilot {
+            Self::Copilot
+        } else if tree.provider.web() {
             Self::Web
         } else if tree.preview_pdf() {
             Self::Pdf
@@ -33,9 +36,14 @@ impl Scope {
         match self {
             Self::Window => true,
             Self::Web => role == "AXWebArea",
+            Self::Copilot => subrole == Some("AXLandmarkMain"),
             Self::Pdf => role == "AXPage" || subrole == Some("AXSharedDocumentContainer"),
             Self::Layout => role == "AXLayoutArea",
         }
+    }
+
+    fn web(self) -> bool {
+        matches!(self, Self::Web | Self::Copilot)
     }
 
     fn read_label(self, role: &str) -> bool {
@@ -194,8 +202,16 @@ impl Walk<'_> {
         ) {
             return true;
         }
-        if (self.scope == Scope::Web || provider == Provider::Electron)
+        if (self.scope.web() || provider == Provider::Electron)
             && matches!(subrole, Some("AXLandmarkNavigation" | "AXSectionHeader"))
+        {
+            return true;
+        }
+        // Copilot exposes the session list beside the main chat and
+        // duplicates each message in screen-reader-only headings.
+        if self.scope == Scope::Copilot
+            && ((!in_content && subrole == Some("AXLandmarkRegion"))
+                || (role == "AXHeading" && node.has_class("sr-only")))
         {
             return true;
         }
@@ -222,8 +238,8 @@ impl Walk<'_> {
         {
             return;
         }
-        let web_content = pos.in_content
-            && (self.scope == Scope::Web || self.tree.provider == Provider::Electron);
+        let web_content =
+            pos.in_content && (self.scope.web() || self.tree.provider == Provider::Electron);
         let protected = secure(&role, subrole.as_deref(), info.flag(2));
         if protected || (web_content && web_text_control(&role) && node.masked_web_text()) {
             self.tree.skipped_protected = true;
@@ -238,7 +254,7 @@ impl Walk<'_> {
         pos.in_content |= self.scope.starts_at(&role, subrole.as_deref());
         let chromium =
             pos.in_content && matches!(self.tree.provider, Provider::Chrome | Provider::Electron);
-        let web = chromium || (pos.in_content && self.scope == Scope::Web);
+        let web = chromium || (pos.in_content && self.scope.web());
         let frame = info.frame(6, 7);
         if chromium && frame.is_some_and(|f| f[3] <= 1. && outside(f, pos.viewport, true).is_some())
         {
@@ -255,7 +271,7 @@ impl Walk<'_> {
             if !visible {
                 return;
             }
-            if pos.in_content {
+            if pos.in_content || self.scope == Scope::Copilot {
                 self.visit_page(&node);
             }
         }
@@ -281,7 +297,7 @@ impl Walk<'_> {
         }
         if role == "AXTextArea"
             && pos.in_content
-            && self.scope == Scope::Web
+            && self.scope.web()
             && let Some(children) = info.children(3)
             && self.tree.provider.has_paragraphs(children.len())
         {
@@ -362,12 +378,12 @@ impl Walk<'_> {
     fn visit_page(&mut self, node: &Element) {
         if self.tree.page.is_none() {
             let url = node.document("AXURL");
-            if self.tree.document.is_none() || (self.scope == Scope::Web && url.is_some()) {
+            if self.tree.document.is_none() || (self.scope.web() && url.is_some()) {
                 self.tree.document.clone_from(&url);
             }
             self.tree.page = Some((node.clone(), url));
         }
-        if self.scope != Scope::Web && self.tree.editor.is_none() {
+        if !self.scope.web() && self.tree.editor.is_none() {
             self.tree.select(node, "AXWebArea", self.deadline);
         }
     }
@@ -408,7 +424,7 @@ impl Walk<'_> {
             if field {
                 return None;
             }
-        } else if self.scope == Scope::Web
+        } else if self.scope.web()
             && role == "AXWebArea"
             && tree.editor.is_none()
             && tree.selections.is_empty()
@@ -423,7 +439,7 @@ impl Walk<'_> {
                 self.pending.offer(text);
             }
         }
-        let value = if self.scope == Scope::Web && field {
+        let value = if self.scope.web() && field {
             data.web_value(
                 [2, 7],
                 node,
@@ -538,6 +554,23 @@ impl Tree {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copilot_reads_the_webkit_chat_instead_of_the_session_list() {
+        let tree = Tree {
+            provider: Provider::for_bundle("com.github.githubapp"),
+            ..Tree::default()
+        };
+        let scope = Scope::for_tree(&tree);
+        assert!(tree.provider.webkit() && scope.web());
+        assert!(!scope.starts_at("AXWebArea", None));
+        assert!(!scope.starts_at("AXGroup", Some("AXLandmarkRegion")));
+        assert!(scope.starts_at("AXGroup", Some("AXLandmarkMain")));
+        assert_eq!(
+            Provider::for_bundle("com.github.GitHubClient"),
+            Provider::Native
+        );
+    }
 
     #[test]
     fn distinguish_paragraphs_from_browsers_plain_textarea_wrappers() {

@@ -143,6 +143,8 @@ pub(crate) fn secure(role: &str, subrole: Option<&str>, protected: Option<bool>)
 pub struct ControlPath {
     pub role: String,
     pub page: Option<Element>,
+    /// A main landmark in this page, excluding any enclosing web views.
+    pub in_main: bool,
     pub(crate) text_control: Option<Element>,
     /// Disabled content can still be readable, but must not receive a paste.
     pub disabled: bool,
@@ -164,6 +166,7 @@ impl Element {
         let mut current = self.clone();
         let mut focus = None;
         let mut page = None;
+        let mut in_main = false;
         let mut text_control = None;
         let mut disabled = false;
         for _ in 0..64 {
@@ -171,6 +174,7 @@ impl Element {
                 return Some(ControlPath {
                     role: focus?,
                     page,
+                    in_main,
                     text_control,
                     disabled,
                 });
@@ -180,11 +184,15 @@ impl Element {
             }
             let info = current.read(&keys)?;
             let role = info.text(0)?;
-            if secure(&role, info.text(1).as_deref(), info.flag(2))
+            let subrole = info.text(1);
+            if secure(&role, subrole.as_deref(), info.flag(2))
                 || info.flag(3) == Some(true)
                 || matches!(role.as_str(), "AXApplication" | "AXWindow")
             {
                 break;
+            }
+            if page.is_none() && subrole.as_deref() == Some("AXLandmarkMain") {
+                in_main = true;
             }
             if role == "AXWebArea" && page.is_none() {
                 page = Some(current.clone());

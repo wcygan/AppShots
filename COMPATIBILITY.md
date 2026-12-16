@@ -17,7 +17,7 @@ Each run used a fresh random pair, one token painted only in the PNG and
 one exposed only through Accessibility. Each desktop test used the global
 shortcut, a clean draft, preview and a separate test action to submit the
 verified pair once. CLI tests used **Copy Window Paths** in a separate
-empty workspace for each client. All eight final replies contained both
+empty workspace for each client. All eight original replies contained both
 tokens in order. Neither filenames nor prompts supplied the answers.
 
 | Destination and tested version | What reaches the draft or prompt | Result |
@@ -25,11 +25,31 @@ tokens in order. Neither filenames nor prompts supplied the answers.
 | T3 Code Nightly 0.1.17-nightly.20261215.6288 | PNG thumbnail and inline Markdown chip | Both read |
 | Codex / ChatGPT 26.1212.21740 | Both file URLs in a project-free chat | Both read |
 | Claude Desktop 19.28495.1, Code tab | Both file URLs in a fresh local session | Both read |
+| GitHub Copilot 1.8.0, Computer → Chat | PNG attachment and inline Markdown filename | Both read |
 | Antigravity 2.41.1 | One line with two local paths | Both read |
 | codex-cli 0.177.4 | One line with two local paths | Both read |
 | Claude Code 2.1.322 | One line with two local paths | Both read |
 | agy 1.5.31 | One line with two local paths | Both read |
 | Pi 1.7.0 with `openai-codex/gpt-6.2-sol` | One line with two local paths, only the Read tool enabled | Both read |
+
+In a follow-up with the [GitHub Copilot desktop app](https://docs.github.com/en/copilot/concepts/copilot-surfaces/github-copilot-app),
+we tested a manual file-pair paste and the global shortcut in separate
+fresh chats. Each draft showed a PNG with a Remove button and the Markdown
+filename inside Message. After separate manual submissions, both replies
+returned the pixel-only and Markdown-only tokens in order. Switching to
+New during preview left the new draft empty and the pair on the clipboard.
+PNG alone, MP4 alone and MP4 with Markdown were checked through draft
+insertion only. Cloud sessions, localized controls and Copilot CLI remain
+untested.
+
+When capturing Copilot itself, the initial test already produced Markdown
+after Accessibility had initialized, but included sidebar text and duplicate
+headings. We couldn't reproduce the reported missing Markdown in that state.
+To diagnose a missing file, turn off **Image Only**, enable **Preview Before
+Sharing** and choose **Copy Window** with Copilot frontmost. The preview
+shows the extracted text or the reason AppShots omitted it. Paste the pair
+manually into another assistant because focusing Copilot selects it as the
+next automatic destination.
 
 **T3 Code** started with the project selector focused. AppShots found the
 composer and pasted once. Only the PNG had a Remove button. The Markdown
@@ -355,6 +375,7 @@ remain unverified.
 | Terminal 2.15 | Check the active terminal's synthetic marker and visible text. |
 | Ghostty 1.4.0 | Check the first page, a middle page and the last page with and without a selection. Include emoji before the last line. |
 | Finder 26.4 | Use two temporary folders. Check the window title and the correct folder's filenames. |
+| GitHub Copilot 1.8.0 | Copy Window produced Markdown on New and in a populated Computer chat. Check selected text, the question and the reply. Exclude session navigation and the disk notice. |
 | T3 Code Nightly | Check the current conversation and visible answer. Navigation and off-screen history should not dominate the output. |
 
 Run `cargo test` on a logged-in Mac for synthetic window order, overlay,
@@ -794,7 +815,7 @@ documents named `Example.txt`.
 
 When both permissions are available, the camera menu shows the most
 recently focused supported desktop app.
-Tested on macOS 26.5.2 with T3 Code, Codex, Claude and Antigravity.
+Tested on macOS 26.5.2 with T3 Code, Codex, Claude, Antigravity and GitHub Copilot.
 An unrelated source preserved each selection. Launching on the fixture with
 an old saved T3 preference copied locally. Both manual copy actions preserved
 focus. During a synthetic recording, switching from T3 to Claude left the
