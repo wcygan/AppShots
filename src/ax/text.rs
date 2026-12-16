@@ -6,6 +6,7 @@ use objc2_core_foundation::{
 };
 use std::{cell::OnceCell, ops::Range, ptr::NonNull, time::Instant};
 
+mod ghostty;
 mod web;
 pub(crate) use web::TextView;
 
@@ -104,42 +105,6 @@ impl Element {
                 && AXValueGetValue(&rect, 3, bounds.as_mut_ptr().cast()) != 0)
                 .then_some(bounds)
         }
-    }
-
-    /// Ghostty 1.4 reports the whole scrollback as its visible range. Its
-    /// selected range is in terminal cells, not offsets into that string.
-    /// Only the direct selection is authoritative. At a stable scroll
-    /// endpoint we can also include a bounded excerpt from that end.
-    pub(crate) fn ghostty(&self) -> Editor {
-        let selection = self
-            .attribute("AXSelectedText")
-            .and_then(|v| Some(super::prefix(v.downcast_ref::<CFString>()?)))
-            .filter(|s| !s.is_empty());
-        let position = || {
-            self.element("AXParent")?
-                .element("AXVerticalScrollBar")?
-                .attribute("AXValue")?
-                .downcast_ref::<CFNumber>()?
-                .as_f64()
-        };
-        let mut result = Editor {
-            selections: selection.into_iter().collect(),
-            truncated: true,
-            ..Editor::default()
-        };
-        let Some(edge @ (0. | 1.)) = position() else {
-            return result;
-        };
-        if let Some(raw) = self.attribute("AXValue")
-            && let Some(value) = raw.downcast_ref::<CFString>()
-            && position() == Some(edge)
-            && let Some((text, cut)) = terminal_output(value, edge == 1.)
-            && result.selections.iter().all(|s| text.contains(s))
-        {
-            result.context = Some(text);
-            result.truncated = cut;
-        }
-        result
     }
 
     fn string_for(&self, span: &Range<isize>) -> Option<CFRetained<CFString>> {
@@ -332,32 +297,6 @@ impl Element {
         }
         result
     }
-}
-
-fn terminal_output(value: &CFString, bottom: bool) -> Option<(String, bool)> {
-    const ROWS: usize = 20;
-    let len = value.length();
-    let units = len.min(CONTEXT);
-    let from = if bottom { len - units } else { 0 };
-    let text = slice(value, from..from + units, units < len)?;
-    let lines = text.trim_end_matches('\n');
-    let excerpt = if bottom {
-        let start = lines
-            .rmatch_indices('\n')
-            .nth(ROWS - 1)
-            .map_or(0, |(i, _)| i + 1);
-        &lines[start.max(lines.ceil_char_boundary(lines.len().saturating_sub(CONTEXT as usize)))..]
-    } else {
-        let end = lines
-            .match_indices('\n')
-            .nth(ROWS - 1)
-            .map_or(lines.len(), |(i, _)| i);
-        &lines[..end.min(lines.floor_char_boundary(CONTEXT as usize))]
-    };
-    Some((
-        excerpt.to_owned(),
-        units < len || excerpt.len() != lines.len(),
-    ))
 }
 
 fn around_selection(
@@ -683,31 +622,6 @@ mod tests {
         let mut cut = false;
         assert!(data.visible_text(0, 1, &mut cut).is_none());
         assert!(cut);
-    }
-
-    #[test]
-    fn terminal_output_keeps_the_requested_end_and_unicode_tail() {
-        let history = format!(
-            "old output\n{}\n\t🧩 café\n  last 🦀",
-            "earlier\n".repeat(4000)
-        );
-        let buffer = CFString::from_str(&history);
-        let (bottom, cut) = terminal_output(&buffer, true).unwrap();
-        assert!(cut && !bottom.contains("old output"));
-        assert!(bottom.ends_with("\t🧩 café\n  last 🦀"));
-        assert_eq!(bottom.lines().count(), 20);
-        let (top, cut) = terminal_output(&buffer, false).unwrap();
-        assert!(cut && top.starts_with("old output"));
-        assert!(!top.contains("last"));
-        let long = CFString::from_str(&format!("{}end", "🦀".repeat(10_000)));
-        let (bottom, cut) = terminal_output(&long, true).unwrap();
-        assert!(cut && bottom.len() <= CONTEXT as usize && bottom.ends_with("end"));
-        assert!(!bottom.contains('�'));
-        let short = CFString::from_str("🧩 café\nfinal 🦀");
-        assert_eq!(
-            terminal_output(&short, true),
-            Some((short.to_string(), false))
-        );
     }
 
     #[test]
