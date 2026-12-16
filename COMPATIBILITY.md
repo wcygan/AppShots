@@ -25,31 +25,12 @@ tokens in order. Neither filenames nor prompts supplied the answers.
 | T3 Code Nightly 0.1.17-nightly.20261215.6288 | PNG thumbnail and inline Markdown chip | Both read |
 | Codex / ChatGPT 26.1212.21740 | Both file URLs in a project-free chat | Both read |
 | Claude Desktop 19.28495.1, Code tab | Both file URLs in a fresh local session | Both read |
-| GitHub Copilot 1.8.0, Computer → Chat | PNG attachment and inline Markdown filename | Both read |
+| [GitHub Copilot Desktop](#github-copilot-desktop) 1.8.0, Computer → Chat | PNG attachment and inline Markdown filename | Both read |
 | Antigravity 2.41.1 | One line with two local paths | Both read |
 | codex-cli 0.177.4 | One line with two local paths | Both read |
 | Claude Code 2.1.322 | One line with two local paths | Both read |
 | agy 1.5.31 | One line with two local paths | Both read |
 | Pi 1.7.0 with `openai-codex/gpt-6.2-sol` | One line with two local paths, only the Read tool enabled | Both read |
-
-In a follow-up with the [GitHub Copilot desktop app](https://docs.github.com/en/copilot/concepts/copilot-surfaces/github-copilot-app),
-we tested a manual file-pair paste and the global shortcut in separate
-fresh chats. Each draft showed a PNG with a Remove button and the Markdown
-filename inside Message. After separate manual submissions, both replies
-returned the pixel-only and Markdown-only tokens in order. Switching to
-New during preview left the new draft empty and the pair on the clipboard.
-PNG alone, MP4 alone and MP4 with Markdown were checked through draft
-insertion only. Cloud sessions, localized controls and Copilot CLI remain
-untested.
-
-When capturing Copilot itself, the initial test already produced Markdown
-after Accessibility had initialized, but included sidebar text and duplicate
-headings. We couldn't reproduce the reported missing Markdown in that state.
-To diagnose a missing file, turn off **Image Only**, enable **Preview Before
-Sharing** and choose **Copy Window** with Copilot frontmost. The preview
-shows the extracted text or the reason AppShots omitted it. Paste the pair
-manually into another assistant because focusing Copilot selects it as the
-next automatic destination.
 
 **T3 Code** started with the project selector focused. AppShots found the
 composer and pasted once. Only the PNG had a Remove button. The Markdown
@@ -90,6 +71,47 @@ used an image-capable model on an already configured account for that
 invocation only. The test ran in memory with no extensions, MCP, project
 instructions or shell tool. Both files stayed unchanged. OpenCode 1.18.18
 reported no credentials here, so its model receipt remains unverified.
+
+### GitHub Copilot Desktop
+
+All four formats passed end to end in the [GitHub Copilot desktop app](https://docs.github.com/en/copilot/concepts/copilot-surfaces/github-copilot-app)
+1.8.0 under **Computer → Chat** on macOS 26.5.2. We tested a signed
+AppShots development build from `main` after the `v0.5.0` tag on 2026-12-16.
+Each shortcut test used a fresh chat, preview and one paste. A separate
+test action submitted the checked draft. AppShots never pressed Send.
+
+| Capture | What appeared in the draft | What Copilot returned |
+| --- | --- | --- |
+| PNG | One image attachment | Exact text painted on the blue panel |
+| PNG + Markdown | One image and the inline `.md` filename | Both independent tokens in order |
+| MP4 | One video attachment | All six positions and six tone frequencies in order |
+| MP4 + Markdown | One video and the inline `.md` filename | All six positions, six frequencies and the Markdown-only marker in order |
+
+For the screenshot pair, manual paste also passed in a separate chat.
+Switching to New during preview left the new draft empty and the pair
+on the clipboard. In both paired formats, the media had a Remove button
+and the Markdown filename appeared inside Message.
+
+Both recording tests used GPT-6.1. Each recording
+used a new random sequence in an isolated AppKit window on the built-in
+display. We checked the 7.84 s standalone clip and 7.83 s paired clip
+locally for frame order, tone order and seeking. The prompts supplied
+no answers. Copilot used local FFmpeg and Python tools to analyze the
+attachments. Repeat the [recording check](#repeat-a-recording-check)
+when the model, tool permissions or client changes.
+
+The microphone was off. These tests cover synthetic app audio. Speech
+recognition, video without local decoding tools, Cloud sessions, localized
+controls and Copilot CLI remain unverified.
+
+When capturing Copilot itself, the initial test already produced Markdown
+after Accessibility had initialized, but included sidebar text and duplicate
+headings. We couldn't reproduce the reported missing Markdown in that state.
+To diagnose a missing file, turn off **Image Only**, enable **Preview Before
+Sharing** and choose **Copy Window** with Copilot frontmost. The preview
+shows the extracted text or the reason AppShots omitted it. Paste the pair
+manually into another assistant because focusing Copilot selects it as the
+next automatic destination.
 
 ## Video seeking and shortcuts in 0.5.0
 
@@ -162,8 +184,9 @@ two with a discarded final sample. These are local decoder tests.
   shortcut. A single click on Cancel dismissed review and left the source
   active and the clipboard unchanged. Apple treats [activation as a request](https://developer.apple.com/documentation/appkit/nsapplication/activate%28%29).
 
-These checks cover local recording and transfer. Earlier video receipt
-and microphone checks are listed below.
+These checks cover local recording and transfer. See the
+[Copilot Desktop results](#github-copilot-desktop) for video receipt and
+[earlier audio tests](#video-and-audio-in-040) for microphone checks.
 
 ## Video and audio in 0.4.0
 
@@ -256,7 +279,8 @@ Codex CLI received the actual Terminal Agent reference for a separate
 4.4-second, 265 KB synthetic clip. It used FFmpeg to extract four frames,
 identified the moving shape's color and four positions in order, and returned
 a hidden Accessibility marker available only in the paired Markdown.
-Desktop model interpretation and other CLI video readers remain unverified.
+That run left desktop video interpretation unverified. The later
+[Copilot Desktop tests](#github-copilot-desktop) cover motion and app audio.
 
 ## Monitor after a change
 

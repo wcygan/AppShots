@@ -15,13 +15,16 @@ content when available. You decide when to send.
 2. Switch to the window you want to share. Tap both Command keys for a screenshot.
 3. Review the draft and add your question. AppShots never presses Send.
 
-In **GitHub Copilot** (Computer → Chat), look for the image attachment
-and the `.md` filename inside the message. To share Copilot's own window
-with another assistant, use **Copy Window** and paste there manually.
-
 For a **video**, hold both keys for half a second. Release when the red border
 appears, then press both keys again to stop. **Esc** discards the recording.
 Clips run up to 30 seconds and include microphone and app audio by default.
+
+[GitHub Copilot Desktop](COMPATIBILITY.md#github-copilot-desktop) supports
+screenshots and recordings with or without Markdown in **Computer → Chat**.
+Look for one PNG or MP4 attachment and, when included, the `.md` filename
+inside the message. Copilot used local FFmpeg and Python tools to read
+motion and sound in our tests. To share Copilot’s own window with another
+assistant, use **Copy Window** and paste there manually.
 
 The camera menu shows the next recipient. Use **Copy Window** for other apps
 or **Copy Window Paths** for a local terminal agent. Antigravity receives

@@ -48,10 +48,18 @@ matching Markdown, or one reference line for Antigravity. Verify both names
 in the receiving UI. T3 can expose one Remove button for the PNG and
 a separate “File attachment” button inside the editor for the Markdown.
 Check both names within the same composer, excluding the transcript.
-In GitHub Copilot, look for the PNG name on the Remove button and the
-Markdown filename inside the Message field. The latter appears inline.
-Check model receipt separately in a fresh Computer chat.
-Run `"$qa/challenge" pair "$page" "$png"` against that capture. This checks
+
+In [GitHub Copilot Desktop](../../../../COMPATIBILITY.md#github-copilot-desktop),
+use a fresh **Computer → Chat** for each of PNG, PNG with Markdown, MP4
+and MP4 with Markdown. Check for one Remove button for the media. For a
+file URL, match its name on that button. A standalone PNG uses clipboard
+pixels and can receive a client-generated name. For pairs, also match
+the Markdown filename inline in Message. Check the reply independently
+after an authorized submission. For video, score the motion and tones
+in order and the Markdown marker if present. Note any decoder used.
+
+For a PNG and Markdown pair created from the test page,
+run `"$qa/challenge" pair "$page" "$png"` against that capture. This checks
 the two tokens and cannot certify that the rest of the window is private.
 
 With submission permission, append the question below without the answers.

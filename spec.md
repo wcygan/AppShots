@@ -108,8 +108,9 @@ run off the menu thread.
 - **T3 Code**, **Codex / ChatGPT**, **Claude** and **GitHub Copilot** auto-paste file pairs.
   In GitHub Copilot (`com.github.githubapp`), require the Message text area
   beside Add context in the main region of a `tauri://localhost/` page.
-  Recheck the page and editor before pasting. Copilot can show the Markdown
-  filename inline in the draft.
+  Recheck the page and editor before pasting. In **Computer → Chat**, expect
+  one PNG or MP4 attachment and, when present, the matching Markdown
+  filename inline in Message.
   **Antigravity** auto-pastes local paths for pairs because the tested
   client dropped the Markdown attachment with file URLs.
 - **Copy Window** copies a pair as file URLs for manual paste.
@@ -319,6 +320,13 @@ the two-token model receipt test, capture coverage, troubleshooting and
 the procedure for adding clients. Run `sh run.sh --check-clients` with
 desktop chats open to check composer discovery and report CLI versions,
 including Pi when available. Version checks do not test model access.
+
+For [GitHub Copilot Desktop](COMPATIBILITY.md#github-copilot-desktop),
+test both gestures with **Image Only** on and off in separate Computer
+chats. Check the draft first. After an authorized synthetic submission,
+verify the screenshot text or the sequence of movements and tones, plus
+the independent Markdown marker for each pair. Record any local tools
+the agent used to decode the recording.
 
 `cargo test` uses a disposable pasteboard and synthetic windows, including
 a badge and a wide black strip. It checks pixel colors across changes of
