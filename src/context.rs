@@ -1,4 +1,5 @@
 //! Bounded extraction from the window chosen for ScreenCaptureKit.
+mod terminal;
 mod viewport;
 mod walk;
 
@@ -220,14 +221,33 @@ impl Source {
     /// Run off the menu thread. Both paths use this one frozen window list.
     /// A stalled AX server cannot hold up the screenshot or write a late pair.
     pub fn prepare(self, image_only: bool) -> Result<Prepared, &'static str> {
-        if image_only && let Some(only) = self.sole_document() {
+        self.prepare_target(image_only, None)
+    }
+
+    /// An explicit request can lose text, never switch to another window.
+    pub fn prepare_window(self, id: u32, image_only: bool) -> Result<Prepared, &'static str> {
+        let pinned = self
+            .documents()
+            .find(|w| w.id == id)
+            .cloned()
+            .ok_or("Window unavailable")?;
+        self.prepare_target(image_only, Some(pinned))
+    }
+
+    fn prepare_target(
+        self,
+        image_only: bool,
+        pinned: Option<Target>,
+    ) -> Result<Prepared, &'static str> {
+        if image_only && let Some(only) = pinned.as_ref().or_else(|| self.sole_document()) {
             return Ok(Prepared {
                 target: only.clone(),
                 deadline: Instant::now(),
                 text: Err(Omission::ImageOnly),
             });
         }
-        let fallback = self.windows.iter().find(|w| w.is_document()).cloned();
+        let requested = pinned.as_ref().map(|w| w.id);
+        let fallback = pinned.or_else(|| self.documents().next().cloned());
         let (resolved, target) = mpsc::sync_channel(0);
         let (sender, text) = mpsc::channel();
         let provider = Provider::for_bundle(&self.bundle);
@@ -239,7 +259,7 @@ impl Source {
             };
         thread::spawn(move || {
             autoreleasepool(|_| {
-                let result = extract(&self, image_only, provider, resolved, deadline);
+                let result = extract(&self, requested, image_only, provider, resolved, deadline);
                 let _ = sender.send(result);
             })
         });
@@ -303,6 +323,7 @@ struct Tree {
     layout_focus: Option<Element>,
     editor: Option<Element>,
     focused_text: Option<String>,
+    panes: Vec<terminal::Pane>,
     document: Option<String>,
     visible: String,
     controls: String,
@@ -368,9 +389,7 @@ impl Tree {
             return;
         }
         self.editor = Some(node.clone());
-        let editor = if self.provider == Provider::Ghostty && role == "AXTextArea" {
-            node.ghostty()
-        } else if role == "AXTextArea"
+        let editor = if role == "AXTextArea"
             && self.provider.web()
             && node
                 .elements("AXChildren")
@@ -498,12 +517,9 @@ impl Tree {
                 &clipped(selection, 12 * 1024, &mut self.truncated),
             );
         }
+        self.write_panes(&mut out);
         if let Some(text) = self.focused_text {
-            out.push_str(if self.provider == Provider::Ghostty {
-                "\n## Focused terminal output (may include scrollback)\n\n"
-            } else {
-                "\n## Focused control text\n\n"
-            });
+            out.push_str("\n## Focused control text\n\n");
             block(&mut out, &text);
         }
         for (name, data) in [
@@ -530,6 +546,7 @@ impl Tree {
 // Never reacquire the frontmost app or follow focus into another document.
 fn extract(
     source: &Source,
+    requested: Option<u32>,
     image_only: bool,
     provider: Provider,
     resolved: mpsc::SyncSender<Target>,
@@ -541,7 +558,9 @@ fn extract(
     }
     let pid = source.windows.first().ok_or(Unmatched)?.pid;
     let app = Element::application(pid).ok_or(Unmatched)?;
-    let text = read_window(source, &app, image_only, provider, resolved, deadline);
+    let text = read_window(
+        source, &app, requested, image_only, provider, resolved, deadline,
+    );
     if app.unresponsive() {
         Err(Unresponsive)
     } else {
@@ -552,15 +571,31 @@ fn extract(
 fn read_window(
     source: &Source,
     app: &Element,
+    requested: Option<u32>,
     image_only: bool,
     provider: Provider,
     resolved: mpsc::SyncSender<Target>,
     deadline: Instant,
 ) -> Result<String, Omission> {
     use Omission::*;
-    let window = app.element("AXFocusedWindow").ok_or(Unmatched)?;
+    let window = match requested {
+        None => app.element("AXFocusedWindow").ok_or(Unmatched)?,
+        Some(id) => {
+            // Without a reliable AX window ID we cannot prove that a background
+            // sibling is the requested one. Keep only its pinned pixels.
+            let windows = app.elements("AXWindows").ok_or(Unmatched)?;
+            (0..windows.len().min(128))
+                .take_while(|_| Instant::now() < deadline)
+                .filter_map(|i| windows.get(i))
+                .find(|w| w.window_id() == Some(id))
+                .ok_or(Unmatched)?
+        }
+    };
     let title = window.string("AXTitle").unwrap_or_default();
     let id = window.window_id();
+    if requested.is_some() && id != requested {
+        return Err(Changed);
+    }
     let target = identify(
         &source.windows,
         id,
@@ -570,7 +605,8 @@ fn read_window(
     .ok_or(Unmatched)?;
     // A focused window below an overlay may be the real document. If focus
     // moved and the order changed since the chord, keep the frozen CG target.
-    if source.windows[0].id != target.id
+    if requested.is_none()
+        && source.windows[0].id != target.id
         && !same_order(
             &source.windows,
             &Target::windows(target.pid).ok_or(Changed)?,
@@ -621,7 +657,10 @@ fn read_window(
                 // page has an independent selection. Share only page data.
                 // For PDFs, read focus only when the walk reaches the
                 // document container. A viewer search field is unrelated.
-                if provider == Provider::IWork {
+                if provider == Provider::Ghostty && control.role == "AXTextArea" {
+                    // Read only after validating the pane against the window.
+                    tree.editor = Some(focused);
+                } else if provider == Provider::IWork {
                     tree.layout_focus = Some(focused);
                 } else if !tree.preview_pdf()
                     && (!web || control.page.is_some())
@@ -645,6 +684,9 @@ fn read_window(
             }
         }
         tree.walk(app, &window, target.frame, until, &mut budget);
+        if provider == Provider::Ghostty {
+            tree.read_panes(app, &window, until)?;
+        }
         if app.unresponsive() {
             return Err(Unresponsive);
         }
@@ -835,6 +877,31 @@ mod tests {
         let prepared = sole.prepare(true).unwrap();
         assert!(matches!(prepared.text, Err(Omission::ImageOnly)));
         assert_eq!(prepared.target.id, 8);
+    }
+
+    #[test]
+    fn explicit_image_target_never_falls_back_to_the_top_window() {
+        let doc = Target {
+            pid: 17,
+            id: 21,
+            frame: [0., 0., 500., 300.],
+            title: None,
+        };
+        let source = || Source {
+            name: "Fixture".into(),
+            bundle: String::new(),
+            windows: vec![
+                doc.clone(),
+                Target {
+                    id: 22,
+                    ..doc.clone()
+                },
+            ],
+        };
+        let pair = source().prepare_window(22, true).unwrap();
+        assert_eq!(pair.target.id, 22);
+        assert!(matches!(pair.text, Err(Omission::ImageOnly)));
+        assert!(source().prepare_window(23, false).is_err());
     }
 
     #[test]

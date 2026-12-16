@@ -1,6 +1,8 @@
 mod tiff;
 
 use crate::capture::Image;
+pub use crate::files::cleanup_expired;
+use crate::files::{FILE_ERROR, Files};
 use objc2::{AnyThread, runtime::ProtocolObject};
 use objc2_app_kit::NSPasteboardWriting;
 use objc2_app_kit::{
@@ -8,97 +10,7 @@ use objc2_app_kit::{
     NSPasteboardTypeTIFF,
 };
 use objc2_foundation::{NSArray, NSData, NSString, NSURL};
-use std::{
-    fs,
-    io::{self, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
-    path::{Path, PathBuf},
-    sync::Mutex,
-    time::{Duration, SystemTime},
-};
-
-fn storage() -> io::Result<PathBuf> {
-    let root = std::env::temp_dir().join("dev.wcygan.AppShots");
-    if let Err(error) = fs::DirBuilder::new().mode(0o700).create(&root)
-        && error.kind() != io::ErrorKind::AlreadyExists
-    {
-        return Err(error);
-    }
-    let meta = root.symlink_metadata()?;
-    if !meta.is_dir() || meta.permissions().mode() & 0o077 != 0 {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    }
-    Ok(root)
-}
-
-const RETENTION: Duration = Duration::from_secs(24 * 3600);
-
-fn cleanup(root: &Path) {
-    // One startup scan covers every existing capture. New directories
-    // cannot expire before now + RETENTION. Keep only the earliest time,
-    // never a list of files. A concurrent scan already covers this write.
-    static NEXT: Mutex<SystemTime> = Mutex::new(SystemTime::UNIX_EPOCH);
-    if let Ok(mut next) = NEXT.try_lock() {
-        let now = SystemTime::now();
-        if now >= *next {
-            *next = sweep(root, now);
-        } else {
-            // A clock adjustment can make a new capture expire sooner.
-            *next = (*next).min(now + RETENTION);
-        }
-    }
-}
-
-fn sweep(root: &Path, now: SystemTime) -> SystemTime {
-    let Ok(entries) = fs::read_dir(root) else {
-        return now;
-    };
-    let mut next = now + RETENTION;
-    for entry in entries {
-        match entry.and_then(|entry| expire(entry, now)) {
-            Ok(Some(time)) => next = next.min(time),
-            Ok(None) => {}
-            Err(_) => next = now, // Try an incomplete scan again on the next capture.
-        }
-    }
-    next
-}
-
-// Only remove matching attachment files. DirEntry::metadata does not follow
-// symlinks. Leave unrelated files and nonempty directories alone.
-fn expire(entry: fs::DirEntry, now: SystemTime) -> io::Result<Option<SystemTime>> {
-    let name = entry.file_name();
-    if !name.as_encoded_bytes().starts_with(b"AppShot-") || Path::new(&name).extension().is_some() {
-        return Ok(None);
-    }
-    let meta = entry.metadata()?;
-    if !meta.is_dir() {
-        return Ok(None);
-    }
-    let Some(expires) = meta.modified()?.checked_add(RETENTION) else {
-        return Ok(None);
-    };
-    if expires > now {
-        return Ok(Some(expires));
-    }
-    let dir = entry.path();
-    let base = dir.join(name);
-    for ext in ["png", "md", "mp4"] {
-        if let Err(error) = fs::remove_file(base.with_extension(ext))
-            && error.kind() != io::ErrorKind::NotFound
-        {
-            return Err(error);
-        }
-    }
-    let _ = fs::remove_dir(dir);
-    Ok(None)
-}
-
-pub fn cleanup_expired() {
-    if let Ok(root) = storage() {
-        cleanup(&root);
-    }
-}
+use std::path::Path;
 
 /// The change count returned by AppKit when this write acquired the
 /// pasteboard. A later sample could already belong to a different app.
@@ -147,38 +59,7 @@ fn copy_files(
     version: isize,
     reference: bool,
 ) -> Result<PasteboardWrite, &'static str> {
-    let dir = private_dir()?;
-    let path = attachment_path(&dir, "png");
-    write_private(&path, image.png())?;
-    publish(board, dir, path, markdown, version, reference)
-}
-
-const FILE_ERROR: &str = "Couldn’t prepare attachment files";
-
-pub(crate) fn private_dir() -> Result<tempfile::TempDir, &'static str> {
-    let root = storage().map_err(|_| FILE_ERROR)?;
-    cleanup(&root);
-    tempfile::Builder::new()
-        .prefix("AppShot-")
-        .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir_in(root)
-        .map_err(|_| FILE_ERROR)
-}
-
-pub(crate) fn attachment_path(dir: &tempfile::TempDir, extension: &str) -> PathBuf {
-    dir.path()
-        .join(dir.path().file_name().unwrap())
-        .with_extension(extension)
-}
-
-fn write_private(path: &Path, bytes: &[u8]) -> Result<(), &'static str> {
-    fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .open(path)
-        .and_then(|mut file| file.write_all(bytes))
-        .map_err(|_| FILE_ERROR)
+    publish(board, Files::still(image, markdown)?, version, reference)
 }
 
 pub fn copy_video(
@@ -188,8 +69,7 @@ pub fn copy_video(
     version: isize,
     reference: bool,
 ) -> Result<PasteboardWrite, &'static str> {
-    let path = clip.path();
-    publish(board, clip.dir, path, markdown, version, reference)
+    publish(board, Files::video(clip, markdown)?, version, reference)
 }
 
 // The temporary directory can itself contain spaces or quotation marks.
@@ -223,19 +103,15 @@ fn reference_line(paths: &[String]) -> Result<String, &'static str> {
 
 fn publish(
     board: &NSPasteboard,
-    dir: tempfile::TempDir,
-    path: PathBuf,
-    markdown: Option<&str>,
+    files: Files,
     version: isize,
     reference: bool,
 ) -> Result<PasteboardWrite, &'static str> {
     let failed = FILE_ERROR;
-    let mut paths = vec![path.to_str().ok_or(failed)?.to_owned()];
-    if let Some(text) = markdown {
-        let md = path.with_extension("md");
-        write_private(&md, text.as_bytes())?;
-        paths.push(md.into_os_string().into_string().map_err(|_| failed)?);
-    }
+    let paths = std::iter::once(&files.media)
+        .chain(&files.markdown)
+        .map(|p| p.to_str().map(str::to_owned).ok_or(failed))
+        .collect::<Result<Vec<_>, _>>()?;
     let mut written = if reference {
         let text = reference_line(&paths)?;
         let item = NSPasteboardItem::new();
@@ -257,8 +133,12 @@ fn publish(
             .collect::<Vec<_>>();
         write_items(board, &writers, version)?
     };
-    written.file_stem = path.file_stem().and_then(|s| s.to_str()).map(str::to_owned);
-    let _ = dir.keep();
+    written.file_stem = files
+        .media
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(str::to_owned);
+    files.keep();
     Ok(written)
 }
 
@@ -342,61 +222,4 @@ fn local_references_preserve_path_boundaries() {
     ] {
         assert!(reference_line(&["/tmp/a.png".into(), path.into()]).is_err());
     }
-}
-
-#[test]
-fn cleanup_only_removes_expired_attachments() {
-    let root = tempfile::tempdir().unwrap();
-    let expired = root.path().join("AppShot-expired");
-    let fresh = root.path().join("AppShot-fresh");
-    for dir in [&expired, &fresh] {
-        fs::create_dir(dir).unwrap();
-        for ext in ["png", "md", "mp4"] {
-            fs::write(
-                dir.join(dir.file_name().unwrap()).with_extension(ext),
-                b"fixture",
-            )
-            .unwrap();
-        }
-    }
-    let old = std::time::SystemTime::now() - Duration::from_secs(25 * 3600);
-    fs::File::open(&expired).unwrap().set_modified(old).unwrap();
-    let link = root.path().join("AppShot-link");
-    std::os::unix::fs::symlink(&fresh, &link).unwrap();
-    sweep(root.path(), SystemTime::now());
-    assert!(!expired.exists());
-    assert!(link.is_symlink());
-    assert_eq!(fs::read_dir(&fresh).unwrap().count(), 3);
-}
-
-#[test]
-fn sweep_respects_the_expiry_boundary_and_retries_an_unreadable_root() {
-    let root = tempfile::tempdir().unwrap();
-    let now = SystemTime::UNIX_EPOCH + RETENTION * 100;
-    let due = now + Duration::from_secs(45);
-    let first = root.path().join("AppShot-earliest");
-    let later = root.path().join("AppShot-later");
-    for (dir, expiry) in [(&first, due), (&later, due + Duration::from_secs(3))] {
-        fs::create_dir(dir).unwrap();
-        fs::File::open(dir)
-            .unwrap()
-            .set_modified(expiry - RETENTION)
-            .unwrap();
-    }
-    assert_eq!(sweep(root.path(), now), due);
-    assert!(first.exists() && later.exists());
-    assert_eq!(sweep(root.path(), due), due + Duration::from_secs(3));
-    assert!(!first.exists() && later.exists());
-    assert_eq!(sweep(&first, due), due);
-}
-
-#[test]
-fn cleanup_does_not_replace_an_unrelated_basename_extension() {
-    let root = tempfile::tempdir().unwrap();
-    let dir = root.path().join("AppShot-notes.backup");
-    fs::create_dir(&dir).unwrap();
-    let note = dir.join("AppShot-notes.md");
-    fs::write(&note, "unrelated").unwrap();
-    sweep(root.path(), SystemTime::now() + RETENTION * 2);
-    assert!(note.exists());
 }

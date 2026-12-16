@@ -234,6 +234,11 @@ impl Walk<'_> {
         };
         let Some(role) = info.text(0) else { return };
         let subrole = info.text(1);
+        if self.tree.provider == Provider::Ghostty
+            && (role == "AXTabGroup" || info.flag(5) == Some(false))
+        {
+            return;
+        }
         if info.flag(4) == Some(true) || self.skip(&node, &role, subrole.as_deref(), pos.in_content)
         {
             return;
@@ -283,15 +288,11 @@ impl Walk<'_> {
             pos.page_bounds = viewport;
         }
 
-        // Ghostty's other panes also report their entire scrollback as
-        // visible. Read only the active pane through the terminal adapter.
+        // Never use AXValue directly for a terminal. Ghostty exposes the
+        // entire history, even when a single screenful is showing.
         if self.tree.provider == Provider::Ghostty && role == "AXTextArea" {
-            if self.tree.editor.is_none()
-                && !self.tree.protected_focus
-                && node.flag("AXFocused") == Some(true)
-            {
-                self.tree
-                    .read_focus(&node, &role, pos.viewport, self.deadline);
+            if visible && let Some(bounds) = frame.and_then(|f| intersection(pos.viewport, f)) {
+                self.tree.add_pane(node, bounds);
             }
             return;
         }

@@ -9,6 +9,87 @@ end-to-end delivery. AppShots itself never submits a draft.
 [Editors](#native-applications-and-editors) · [Performance](#screenshot-performance) ·
 [Video](#video-seeking-and-shortcuts-in-050) · [Troubleshooting](#diagnose-the-first-failing-check)
 
+## Agent CLI prototype
+
+On 2026-12-16, on macOS 26.5.2 (Apple silicon), a separate Rust share
+process pinned the covered one of two identically titled AppKit windows.
+The test used a new random pair for each harness. A custom drawing view
+painted one marker. A separate Accessibility label supplied the other.
+Local Vision OCR and a Markdown check confirmed channel separation before
+the authorized synthetic tests. The request contained no answers.
+
+| Harness | Observed result |
+| --- | --- |
+| T3 Code Nightly 0.1.17-nightly.20261215.6288, current Codex-backed conversation | The agent ran the snapshot CLI and inspected the fresh image and Markdown marker. The ordered pair matched a digest computed privately by the fixture driver. |
+| codex-cli 0.177.4, ephemeral session | The default read-only sandbox denied socket access. Both markers arrived via pre-generated file paths. With a temporary read-only filesystem profile, network proxy and a rule for just the test socket, the agent invoked the CLI, created one fresh pair and returned both markers in order. |
+| Antigravity CLI 1.5.31, sandboxed print mode | The first run produced pixels without text. With the fixture kept behind other windows across Spaces, the agent requested a fresh pair and returned both markers in order. |
+
+The two external CLI checks used empty working directories and scored
+only the final reply. These checks cover the CLI request and model receipt,
+not desktop draft ingestion. No permanent client configuration was changed.
+The early fixture could move or leave the on-screen window list during
+testing. Window identity can become unverifiable during such changes.
+The CLI omits uncertain text or ends the share when the target disappears.
+Repeat on client or sandbox updates using the [CLI instructions](CLI.md).
+
+The [local test](tests/agent_cli.py) also checked a silent MP4 and initial
+Markdown, decoded a blue-to-red transition, sought within the clip and
+verified cleanup. Three concurrent clients received distinct files in one
+share. The earlier paste and file-path results below are separate.
+
+### Ghostty video comprehension
+
+On 2026-12-16, the [HTTP demo](CLI.md#ghostty-splits) recorded an isolated
+Ghostty 1.4.0 window. A Python server started on loopback, a new pane
+appeared on the right and curl made three requests in random order. Each
+response carried a fresh four-digit ticket. Each new exchange cleared the
+preceding one. The final PNG showed only the last ticket. The recording's
+initial Markdown contained none.
+
+All three agents identified the split direction, server language, client
+and port and returned all three paths, status codes and tickets in order.
+Only the synthetic MP4 was supplied as capture evidence. Results were
+scored against the fixture's local answer key.
+
+- T3 Code Nightly 0.1.17-nightly.20261215.6288 used the existing Codex-backed
+  conversation and a local FFmpeg frame overview. The agent knew the test
+  scenario in advance.
+- codex-cli 0.177.4 ran in an ephemeral session with workspace write access.
+  Its tool trace showed ffprobe and FFmpeg frame extraction.
+- Antigravity CLI 1.5.32 ran in sandboxed print mode and reported inspecting
+  frames with ffprobe and FFmpeg.
+
+Each standalone CLI started in a separate disposable folder containing only
+the same movie. This demonstrates tool-assisted review of a local recording.
+Native video input, automatic attachment delivery and independent model
+families were outside this check. To repeat, get approval for model use,
+copy only the MP4 into each test workspace and ask for the sequence of
+requests with exact response tickets before reading the answer key.
+
+### Ghostty splits and tabs
+
+Ghostty has [native tabs and splits](https://ghostty.org/docs/features).
+[Split zoom](https://ghostty.org/docs/config/keybind/reference#toggle_split_zoom)
+hides the other splits. The prototype checks each terminal against the
+captured window and verifies the pane at its center. In local CLI checks,
+both side-by-side panes contributed text to a snapshot and the Markdown at
+recording start. Zoom exposed just the client. Splitting the client down
+produced left, top right and bottom right sections. A new tab exposed only
+its own marker. Switching back restored all three markers and excluded the
+other tab. Each new sample selected the currently visible window by ID.
+With 240 numbered rows in the unfocused left pane, the last marker and
+a bounded tail appeared while the earlier marker stayed out. The test uses
+10 points of vertical padding. At the top and bottom, AppShots allows one
+extra row of padding when the height difference still fits a whole-row
+grid. Middle offsets retain the stricter check.
+
+After a tab bar appeared, the scrollbar sometimes read 1 even when the
+document and viewport heights were identical. Both endpoints now work for
+a buffer that fits. Only the focused pane can supply a selection or the
+20-line fallback described in [viewport checks](#ghostty-viewport-checks).
+The MP4 check preceded the pane extraction fix. The split and tab assertions
+were run separately against the updated code.
+
 ## Tested destinations
 
 On 2026-12-16, signed AppShots 0.5.0 development builds on Apple silicon,
@@ -427,8 +508,9 @@ clipboard and assistant delivery.
 2. Repeat with a 256-line stack trace and compiler diagnostic. The final
    34 rows preserved indentation, CJK, a combining accent and emoji.
    Put different markers in two side-by-side panes and a second tab.
-   Switch panes and tabs. Only the focused pane's output appeared in
-   Markdown. The PNG included both visible panes.
+   In the original check, only the focused pane's output appeared in
+   Markdown. The PNG included both visible panes. See the newer
+   [split and tab checks](#ghostty-splits-and-tabs) for the prototype.
 3. In Vim 9.1, move from the first to last page of a 150-line file.
    Both captures included 32 file rows and the status line. LazyGit
    0.66.3 included its bottom controls and stash section. Claude Code
