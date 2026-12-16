@@ -394,11 +394,14 @@ optional microphone access. **Setup & Repair…** manages Screen Recording
 and Accessibility. **Recording Audio → Microphone Access…** handles input.
 If System Settings shows AppShots enabled but the app still reports
 missing access after relaunch, click **Repair…** beside Screen Recording
-or Accessibility. Confirm the reset, then turn on AppShots in the
-corresponding privacy pane. AppShots rechecks access before resetting
-only the selected permission for `dev.wcygan.AppShots`. It skips the reset
-if access already works. If the old row persists, remove it and drag the
-AppShots card into the list again.
+or Accessibility. Because AppShots runs offline with subprocess execution
+disabled, **Repair…** does not invoke `/usr/bin/tccutil` itself; instead it
+opens an alert offering to open the corresponding System Settings pane or copy
+the scoped reset command (`tccutil reset ScreenCapture dev.wcygan.AppShots` or
+`tccutil reset Accessibility dev.wcygan.AppShots`) to the clipboard, and skips
+the dialog if access already works. If a stale row persists, remove it in
+System Settings and drag the AppShots card into the list again. **Relaunch
+AppShots** uses `NSWorkspace` directly rather than spawning `/usr/bin/open`.
 
 Opening setup from a full-screen app asks macOS to switch to a regular
 desktop. macOS chooses the desktop. AppShots appears in the Dock while
@@ -411,6 +414,31 @@ running app’s bundle as one file URL. **Show in Finder** selects that same cop
 **+** button in Settings. Neither action changes the general clipboard.
 Both controls disappear once macOS reports both grants. A bare executable
 has no app bundle to drag and keeps the standard permission buttons.
+
+### Offline confinement & formal verification
+
+AppShots is confined offline by the macOS kernel (Seatbelt) and verified at
+both the Mach-O binary level and the source level (see [SECURITY.md](SECURITY.md)):
+
+- `AppShots.app/Contents/MacOS/AppShots` is a minimal `libSystem`-only launcher
+  that calls `sandbox_init()` before `execve()`ing sibling
+  `Contents/MacOS/AppShotsWorker`. The inherited Seatbelt profile denies all
+  network sockets (`(deny network*)`, including TCP, UDP, Unix sockets, and
+  `/var/run/mDNSResponder`), 15 network-proxying Mach services, `process-fork`,
+  arbitrary `process-exec*`, and arbitrary `file-write*` (permitting writes
+  only to `$TMPDIR/dev.wcygan.AppShots` and minimal Apple framework caches).
+- `appshots-cli` enters its own Seatbelt profile before argument parsing,
+  denying all IP sockets, mDNS, arbitrary Unix sockets, `fork`, all `exec`, and
+  arbitrary file writes, while permitting only Unix domain sockets under
+  `/private/tmp/appshots-<24 alnum>/control`.
+- `scripts/audit-binary.sh` runs automatically in `run.sh` and `package.sh` and
+  enforces zero Apple frameworks in the launcher, allowlisted frameworks only
+  (no `CloudKit`, `CoreData`, `CFNetwork`, `Network`, `Security`, or `WebKit`)
+  and zero socket/DNS/`fork`/`exec`/`posix_spawn` imports in `AppShotsWorker`.
+- Pure security-critical logic lives in `crates/appshots-core` (`#![no_std]`,
+  `#![forbid(unsafe_code)]`, zero external crates) and is extracted via Charon
+  + Aeneas into `proofs/AppshotsCore.lean` and checked by 31 zero-`sorry` Lean 4
+  theorems (`sh scripts/verify-proofs.sh`).
 
 ### Distribution
 

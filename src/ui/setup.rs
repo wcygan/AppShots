@@ -1,8 +1,9 @@
 //! A single setup window shared by startup, the camera menu and failed captures.
 mod drag;
 use super::Actions;
-use crate::permissions::{Grants, Permission};
+use crate::permissions::{self, Grants, Permission};
 use appshots::capture::Target;
+use block2::RcBlock;
 use drag::AppTile;
 use objc2::{
     MainThreadMarker, MainThreadOnly,
@@ -11,10 +12,9 @@ use objc2::{
     sel,
 };
 use objc2_app_kit::*;
-use objc2_foundation::{NSBundle, NSPoint, NSRect, NSSize, NSString, NSURL, ns_string};
+use objc2_foundation::{NSBundle, NSError, NSPoint, NSRect, NSSize, NSString, ns_string};
 use std::{
     cell::Cell,
-    process::Command,
     time::{Duration, Instant},
 };
 
@@ -23,54 +23,65 @@ pub(super) fn request(permission: Permission) {
         return;
     }
     // A prior denial can make the native request return without showing a prompt.
-    if let Some(url) = NSURL::URLWithString(&NSString::from_str(permission.settings_url())) {
-        NSWorkspace::sharedWorkspace().openURL(&url);
-    }
+    permissions::open_settings(permission.settings_pane());
 }
 
 pub(super) fn repair(mtm: MainThreadMarker, permission: Permission) {
     if permission.granted() {
         return;
     }
+    let command = permission.reset_command_text();
     let alert = NSAlert::new(mtm);
     alert.setMessageText(&NSString::from_str(&format!(
-        "Reset {} for AppShots?",
+        "Repair {} for AppShots",
         permission.name()
     )));
-    alert.setInformativeText(ns_string!("Use this if AppShots is already on in System Settings but still lacks access. This removes only the selected permission for AppShots. Turn it back on when macOS asks."));
-    alert
-        .addButtonWithTitle(ns_string!("Reset & Open Settings"))
-        .setHasDestructiveAction(true);
+    alert.setInformativeText(&NSString::from_str(&format!(
+        "AppShots runs offline with subprocess execution disabled. To clear a stale entry, remove AppShots with the minus button in System Settings and drag it back in from the Setup window — or run:\n\n{command}"
+    )));
+    alert.addButtonWithTitle(ns_string!("Open Settings"));
+    alert.addButtonWithTitle(ns_string!("Copy Reset Command"));
     alert
         .addButtonWithTitle(ns_string!("Cancel"))
         .setKeyEquivalent(ns_string!("\u{1b}"));
-    if alert.runModal() != NSAlertFirstButtonReturn {
+    let choice = alert.runModal();
+    if choice == NSAlertThirdButtonReturn {
         return;
     }
-    if !permission.reset_if_missing() {
-        let error = NSAlert::new(mtm);
-        error.setMessageText(ns_string!("macOS couldn’t reset this permission"));
-        error.setInformativeText(ns_string!("Remove the old AppShots entry with the minus button in System Settings, then drag AppShots from the setup window into the list."));
-        error.addButtonWithTitle(ns_string!("Open Settings"));
-        error.runModal();
+    if choice == NSAlertSecondButtonReturn {
+        let board = NSPasteboard::generalPasteboard();
+        board.clearContents();
+        // SAFETY: AppKit exports this immutable type identifier on supported macOS.
+        let _ = board.setString_forType(&NSString::from_str(command), unsafe {
+            NSPasteboardTypeString
+        });
     }
     request(permission);
 }
 
 pub(super) fn relaunch(mtm: MainThreadMarker) {
-    let bundle = NSBundle::mainBundle().bundlePath();
-    if Command::new("/usr/bin/open")
-        .args(["-n", "-g"])
-        .arg(bundle.to_string())
-        .status()
-        .is_ok_and(|s| s.success())
-    {
-        NSApplication::sharedApplication(mtm).terminate(None);
-    } else {
-        let alert = NSAlert::new(mtm);
-        alert.setMessageText(ns_string!("Please quit and reopen AppShots manually."));
-        alert.runModal();
-    }
+    let url = NSBundle::mainBundle().bundleURL();
+    let config = NSWorkspaceOpenConfiguration::configuration();
+    config.setCreatesNewApplicationInstance(true);
+    config.setActivates(false);
+    let done = RcBlock::new(move |app: *mut NSRunningApplication, _err: *mut NSError| {
+        if !app.is_null() {
+            // SAFETY: AppKit delivers this completion handler on the main queue.
+            if let Some(mtm) = MainThreadMarker::new() {
+                NSApplication::sharedApplication(mtm).terminate(None);
+            }
+        } else if let Some(mtm) = MainThreadMarker::new() {
+            let alert = NSAlert::new(mtm);
+            alert.setMessageText(ns_string!("Please quit and reopen AppShots manually."));
+            alert.runModal();
+        }
+    });
+    let _ = mtm;
+    NSWorkspace::sharedWorkspace().openApplicationAtURL_configuration_completionHandler(
+        &url,
+        &config,
+        Some(&done),
+    );
 }
 
 const WIDTH: f64 = 460.;

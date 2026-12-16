@@ -9,10 +9,12 @@ use objc2_app_kit::{
     NSWorkspaceDidActivateApplicationNotification,
 };
 use objc2_foundation::{NSNotification, NSObjectProtocol};
+#[cfg(test)]
+use std::time::Duration;
 use std::{
     ptr::NonNull,
     sync::mpsc::{self, Receiver, Sender},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 enum Event {
@@ -59,12 +61,37 @@ struct History<T> {
 
 impl<T> History<T> {
     fn observe(&mut self, pid: i32, at: Instant, client: Option<T>) {
-        // Returning to A to paste must not clobber a newer user choice B.
-        if let Some((expected, start)) = self.activating {
-            if at.saturating_duration_since(start) >= Duration::from_secs(4) {
-                self.activating = None;
-            } else if pid == expected && at >= start {
-                self.activating = None;
+        // Delegate suppression-window logic to `appshots-core::delivery`.
+        let (core, at_ms) = match self.activating {
+            Some((expected, start)) => {
+                let elapsed_ms = if at >= start {
+                    u64::try_from(at.duration_since(start).as_millis()).unwrap_or(u64::MAX)
+                } else {
+                    0
+                };
+                let base_ms = 1u64;
+                let mut h = appshots_core::delivery::FocusHistory::empty();
+                h = appshots_core::delivery::begin_self_activation(h, expected, base_ms);
+                (
+                    h,
+                    if at >= start {
+                        base_ms.saturating_add(elapsed_ms)
+                    } else {
+                        0
+                    },
+                )
+            }
+            None => (appshots_core::delivery::FocusHistory::empty(), 0),
+        };
+        let next = appshots_core::delivery::observe_activation(
+            core,
+            pid,
+            client.as_ref().map(|_| Destination::T3Code),
+            at_ms,
+        );
+        if self.activating.is_some() && next.activating_pid.is_none() {
+            self.activating = None;
+            if next.last_pid.is_none() {
                 return;
             }
         }
@@ -127,7 +154,7 @@ impl Focus {
 
     pub fn client(&self, app: Retained<NSRunningApplication>) -> Option<Client> {
         let bundle = app.bundleIdentifier()?.to_string();
-        let destination = Destination::from_bundle(&bundle)?;
+        let destination = appshots::destination::from_bundle(&bundle)?;
         Some(Client {
             destination,
             app,

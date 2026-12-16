@@ -219,12 +219,12 @@ pub(super) fn serve(
     }
     ctrlc::set_handler(|| STOP.store(true, Ordering::Relaxed)).map_err(|_| "interrupt_handler")?;
     // macOS socket paths have a small fixed limit. An owner-only directory
-    // under /tmp keeps paths short even when the caller has a long TMPDIR.
+    // under /private/tmp keeps paths short and matches Seatbelt's canonical path.
     let dir = tempfile::Builder::new()
         .prefix("appshots-")
         .rand_bytes(24)
         .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
-        .tempdir_in("/tmp")
+        .tempdir_in("/private/tmp")
         .map_err(|_| "session_directory")?;
     let path = dir.path().join("control");
     let listener = UnixListener::bind(&path).map_err(|_| "session_socket")?;

@@ -18,8 +18,8 @@ use std::{
 const TIMEOUT: Duration = Duration::from_millis(1500);
 // Chrome's fallback accessibility request is debounced for two seconds.
 const CHROME_TIMEOUT: Duration = Duration::from_secs(3);
-const MAX_NODES: usize = 900;
-const MAX_BYTES: usize = 48 * 1024;
+const MAX_NODES: usize = appshots_core::context::MAX_NODES;
+const MAX_BYTES: usize = appshots_core::context::MAX_MARKDOWN_BYTES;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 enum Provider {
@@ -105,7 +105,10 @@ impl Provider {
 }
 
 fn same_frame(a: [f64; 4], b: [f64; 4]) -> bool {
-    a.into_iter().zip(b).all(|(x, y)| (x - y).abs() <= 2.)
+    let (Some(ra), Some(rb)) = (Target::core_rect(a), Target::core_rect(b)) else {
+        return false;
+    };
+    appshots_core::window::same_frame(ra, rb)
 }
 
 fn identify<'a>(
@@ -114,32 +117,41 @@ fn identify<'a>(
     frame: [f64; 4],
     title: &str,
 ) -> Option<&'a Target> {
-    // An exact ID is stronger than a title. Chrome decorates AXTitle with
-    // the application name, while Core Graphics exposes the page title.
-    let mut matches = windows.iter().filter(|w| {
-        id.is_none_or(|n| n == w.id)
-            && same_frame(w.frame, frame)
-            && w.title.as_ref().is_none_or(|t| {
-                id.is_some()
-                    || title.is_empty()
-                    || t == title
-                    || title.strip_suffix(" - Google Chrome") == Some(t)
-            })
-    });
-    let first = matches.next()?;
-    matches.next().is_none().then_some(first)
+    let expected_pid = windows.first()?.pid;
+    let ax_frame = Target::core_rect(frame)?;
+    let core_windows: Vec<_> = windows
+        .iter()
+        .map(Target::to_window_info)
+        .collect::<Option<Vec<_>>>()?;
+    let idx = appshots_core::window::identify_window(
+        &core_windows,
+        expected_pid,
+        id,
+        ax_frame,
+        title.as_bytes(),
+    )?;
+    windows.get(idx)
 }
 
 // A transient badge may disappear between the event and the AX reply.
 // Changes to the order of real windows must still invalidate a match
 // below the front one. Always include the AX target, even if it is tiny.
 fn same_order(original: &[Target], current: &[Target], id: u32) -> bool {
-    let relevant = |w: &&Target| w.id == id || w.is_document();
-    original
+    let Some(orig) = original
         .iter()
-        .filter(relevant)
-        .map(|w| w.id)
-        .eq(current.iter().filter(relevant).map(|w| w.id))
+        .map(Target::to_window_info)
+        .collect::<Option<Vec<_>>>()
+    else {
+        return false;
+    };
+    let Some(curr) = current
+        .iter()
+        .map(Target::to_window_info)
+        .collect::<Option<Vec<_>>>()
+    else {
+        return false;
+    };
+    appshots_core::window::same_document_order(&orig, &curr, id)
 }
 
 pub enum Media {

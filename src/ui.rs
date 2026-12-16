@@ -1,12 +1,13 @@
 use appshots::indicator;
 mod options;
 mod setup;
-use crate::permissions::{Grants, Permission};
+use crate::permissions::{self, Grants, Permission};
 use crate::shortcut::Shortcut;
 use appshots::capture::Target;
 use appshots::clipboard::Destination;
 use appshots::context::Shot;
 use appshots::video::{self, AudioSources};
+use appshots_core::effect::SettingsPane;
 use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::Retained,
@@ -44,16 +45,20 @@ struct MenuState {
 }
 
 fn target_title(grants: Grants, target: Option<Destination>) -> String {
-    if !grants.screen {
-        return "Capture unavailable · Allow Screen Recording".into();
+    match appshots_core::policy::routing_mode(grants.screen, grants.accessibility, target) {
+        appshots_core::policy::RoutingMode::Unavailable => {
+            "Capture unavailable · Allow Screen Recording".into()
+        }
+        appshots_core::policy::RoutingMode::CopyOnlyNoAccessibility => {
+            "Copy only · Allow Accessibility to enable paste".into()
+        }
+        appshots_core::policy::RoutingMode::CopyOnlyNoAssistant => {
+            "Copy only · Focus an assistant to enable paste".into()
+        }
+        appshots_core::policy::RoutingMode::AutoPaste(dest) => {
+            format!("Auto-paste · {}", dest.name())
+        }
     }
-    if !grants.accessibility {
-        return "Copy only · Allow Accessibility to enable paste".into();
-    }
-    target.map_or_else(
-        || "Copy only · Focus an assistant to enable paste".into(),
-        |dest| format!("Auto-paste · {}", dest.name()),
-    )
 }
 
 #[test]
@@ -155,8 +160,8 @@ define_class!(
         fn microphone_access(&self, _sender: &AnyObject) {
             if video::microphone_access() == AVAuthorizationStatus::NotDetermined {
                 video::request_microphone();
-            } else if let Some(url) = objc2_foundation::NSURL::URLWithString(ns_string!("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")) {
-                NSWorkspace::sharedWorkspace().openURL(&url);
+            } else {
+                permissions::open_settings(SettingsPane::Microphone);
             }
         }
 
