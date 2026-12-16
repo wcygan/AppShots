@@ -1,6 +1,6 @@
 //! Deliver to a recognized desktop composer. Never send Return or retry a paste.
 use crate::{
-    ax::{self, Element},
+    ax::{self, Element, FieldSearch},
     focus::Client,
 };
 use appshots::{clipboard::PasteboardWrite, destination::Destination};
@@ -455,6 +455,17 @@ pub(crate) fn enqueue<T>(
     Ok(())
 }
 
+fn record_composer<T: PartialEq>(candidate: &mut Option<T>, node: T) -> Outcome {
+    match candidate {
+        None => {
+            *candidate = Some(node);
+            Ok(())
+        }
+        Some(existing) if existing == &node => Ok(()),
+        Some(_) => Err(AMBIGUOUS),
+    }
+}
+
 fn find_editor(
     destination: Destination,
     app: &Element,
@@ -467,8 +478,9 @@ fn find_editor(
     {
         return Ok(Some(focused));
     }
-    // Most composers follow the transcript in the DOM. Search from the end
-    // and avoid walking text, terminal content, and other unrelated leaves.
+    // Query each AXWebArea directly for text controls instead of walking long
+    // read-only transcripts. Fall back to the bounded tree walk only when the
+    // web view does not implement AXUIElementsForSearchPredicate.
     let mut remaining = 1500;
     let mut stack = Vec::new();
     enqueue(&mut stack, window.child_entries(), remaining)?;
@@ -482,12 +494,26 @@ fn find_editor(
         match role.as_str() {
             "AXTextArea" | "AXTextField" | "AXComboBox" => {
                 if matches_composer(destination, &node, &role) {
-                    if candidate.is_some() {
-                        return Err(AMBIGUOUS);
-                    }
-                    candidate = Some(node);
+                    record_composer(&mut candidate, node)?;
                 }
             }
+            "AXWebArea" => match node.web_text_fields(256) {
+                FieldSearch::Complete(fields) => {
+                    for field in fields {
+                        if Instant::now() >= deadline {
+                            return Err(INCOMPLETE);
+                        }
+                        let role = field.string("AXRole").ok_or(INCOMPLETE)?;
+                        if matches!(role.as_str(), "AXTextArea" | "AXTextField" | "AXComboBox")
+                            && matches_composer(destination, &field, &role)
+                        {
+                            record_composer(&mut candidate, field)?;
+                        }
+                    }
+                }
+                FieldSearch::Unsupported => enqueue(&mut stack, node.child_entries(), remaining)?,
+                FieldSearch::Incomplete => return Err(INCOMPLETE),
+            },
             "AXStaticText" | "AXButton" | "AXImage" | "AXLink" | "AXMenuBar" => {}
             _ => enqueue(&mut stack, node.child_entries(), remaining)?,
         }
@@ -625,6 +651,17 @@ fn an_incomplete_search_never_counts_as_unique() {
     assert_eq!(append(Some(&[None]), 5), Err(INCOMPLETE));
     assert_eq!(append(None, 5), Err(INCOMPLETE));
     assert_eq!(stack, [1, 2, 3, 4]);
+}
+
+#[test]
+fn composer_matching_deduplicates_identical_elements_and_rejects_ambiguity() {
+    let mut candidate = None;
+    assert_eq!(record_composer(&mut candidate, 10u8), Ok(()));
+    assert_eq!(candidate, Some(10));
+    assert_eq!(record_composer(&mut candidate, 10u8), Ok(()));
+    assert_eq!(candidate, Some(10));
+    assert_eq!(record_composer(&mut candidate, 20u8), Err(AMBIGUOUS));
+    assert_eq!(candidate, Some(10));
 }
 
 /// Explicit local diagnostic. Never activate a client, inspect draft values,

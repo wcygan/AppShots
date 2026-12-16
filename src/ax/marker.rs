@@ -4,9 +4,7 @@ use super::{
     AXTextMarkerRangeCopyEndMarker, AXTextMarkerRangeCopyStartMarker, AXTextMarkerRangeGetTypeID,
     Element, prefix, secure,
 };
-use objc2_core_foundation::{
-    CFArray, CFDictionary, CFGetTypeID, CFNumber, CFRetained, CFString, CFType,
-};
+use objc2_core_foundation::{CFArray, CFGetTypeID, CFNumber, CFRetained, CFString, CFType};
 use std::{ptr::NonNull, time::Instant};
 
 fn endpoints(range: &CFType) -> Option<[CFRetained<CFType>; 2]> {
@@ -81,29 +79,16 @@ impl Element {
     // controls. Only request structure and markers from protected fields.
     fn check_fields(&self, selection: [(&CFType, &Element); 2], deadline: Instant) -> Option<()> {
         const LIMIT: usize = 32;
-        let keys = ["AXSearchKey", "AXResultsLimit", "AXDirection"].map(CFString::from_str);
-        let controls = CFString::from_str("AXTextFieldSearchKey");
-        let limit = CFNumber::new_isize((LIMIT + 1) as isize);
-        let next = CFString::from_str("AXDirectionNext");
-        let query = CFDictionary::from_slices(
-            &keys.each_ref().map(|k| &**k),
-            &[&*controls as &CFType, &limit, &next],
-        );
-        let fields = super::Children::from_value(
-            self.parameterized("AXUIElementsForSearchPredicate", query.as_opaque())?,
-            &self.1,
-        )?;
-        if fields.len() > LIMIT {
+        let super::FieldSearch::Complete(fields) = self.web_text_fields(LIMIT) else {
             return None;
-        }
+        };
         let keys = CFArray::from_retained_objects(
             &["AXRole", "AXSubrole", "AXProtectedContent"].map(CFString::from_str),
         );
-        for i in 0..fields.len() {
+        for field in fields {
             if Instant::now() >= deadline {
                 return None;
             }
-            let field = fields.get(i)?;
             let info = field.read(&keys)?;
             if !secure(&info.text(0)?, info.text(1).as_deref(), info.flag(2))
                 && !field.masked_web_text()

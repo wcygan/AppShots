@@ -698,6 +698,18 @@ paste. [Chromium's application role query](https://chromium.googlesource.com/chr
 avoids the two-second delay on its enhanced-UI request. AppShots retains
 that request as a fallback for a slow renderer.
 
+**Scrolled `height: 100%` app roots in Chrome.** Single-page web apps
+(for example, React roots with `height: 100%` and `overflow: visible`)
+scroll their outer wrapper `AXGroup`s above the viewport once the page
+scrolls past one screen height, causing Chromium to clamp those wrapper
+groups to a 1-point strip at the top edge even while their inner content
+fills the viewport. AppShots now traverses a bounded chain of clamped
+`AXGroup` wrappers without reading their labels or shrinking the
+viewport (while still pruning clamped leaves and non-group controls
+immediately) and restores viewport bounds against `page_bounds` when a
+Chromium descendant group intersects the narrowed viewport and extends
+into the visible page.
+
 Safari exposed an independent location-bar selection and a page marker
 pointing inside a secure field. Checking both marker endpoints removed the
 masking bullets. In the editor, [WebKit can return an unavailable range](https://github.com/WebKit/WebKit/blob/main/Source/WebCore/accessibility/cocoa/WebAccessibilityObjectWrapperBase.mm#L562-L588)
@@ -1060,6 +1072,21 @@ from clipboard write to paste request fell from 53.5 to 19.3 ms. The
 new build checks readiness immediately, then backs off while waiting
 for focus or key release. These local timings exclude attachment
 ingestion and model processing.
+
+**Long transcripts in web-based assistants.** When an assistant window
+is in the background and focus is outside its composer (for example, on
+a link after opening a browser), the full-window Accessibility walk can
+exceed its 1,500-node cap on long conversations and fail closed with
+`Copied · Couldn’t verify the composer · Paste manually`. AppShots now
+queries each `AXWebArea` directly via `AXUIElementsForSearchPredicate`
+(`AXTextFieldSearchKey`, capped at 256 text controls) and falls back to
+the bounded tree walk only when a web view reports the predicate as
+unsupported (`-25205`, `-25208`, or `-25213`). Overflow, timeouts and
+other errors still fail closed. On live Electron windows (T3 Code,
+Codex, Claude and Antigravity), outer traversal dropped to 9–15 nodes
+in 1.3–2.1 ms instead of walking over a thousand transcript elements.
+GitHub Copilot (WebKit) was not running during this check and remains
+to be re-verified live.
 
 ## Add a client
 

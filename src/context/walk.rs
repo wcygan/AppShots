@@ -59,6 +59,15 @@ struct Position {
     // The containing scroll area or page, before generic group bounds.
     page_bounds: [f64; 4],
     in_content: bool,
+    // Consecutive Chromium edge-clamped AXGroups traversed on this path.
+    // Lets unclipped wrappers (e.g. a scrolled `height: 100%` app root or
+    // bottom `height: 0` overlay) reach visible children without walking
+    // deep scrolled-out rows.
+    clamped: u8,
+}
+
+fn allow_clamped_group(clamped: u8, children: usize) -> bool {
+    (children == 1 && clamped < 8) || ((2..=8).contains(&children) && clamped < 4)
 }
 
 // Safari can give the address bar keyboard focus and still expose a
@@ -132,6 +141,7 @@ impl Tree {
             viewport,
             page_bounds: viewport,
             in_content: scope == Scope::Window,
+            clamped: 0,
         };
         let stack = (0..roots.len().min(*budget + 1))
             .rev()
@@ -263,8 +273,24 @@ impl Walk<'_> {
         let frame = info.frame(6, 7);
         if chromium && frame.is_some_and(|f| f[3] <= 1. && outside(f, pos.viewport, true).is_some())
         {
+            // Chromium clamps both scrolled-out rows and scrolled `height: 100%`
+            // unclipped wrappers (`overflow: visible`, e.g. `#react-root`) to a
+            // 0- or 1-point strip at the viewport edge. Descend boundedly through
+            // generic AXGroup wrappers without reading labels or shrinking the
+            // viewport; clamped leaves and non-group controls still stop immediately.
+            if role == "AXGroup"
+                && let Some(children) = info
+                    .children(8)
+                    .filter(|c| c.len() != 0)
+                    .or_else(|| info.children(3))
+                && allow_clamped_group(pos.clamped, children.len())
+            {
+                pos.clamped += 1;
+                self.enqueue(children, pos, web, chromium);
+            }
             return;
         }
+        pos.clamped = 0;
         let visible = info.flag(5) != Some(false)
             && frame.is_none_or(|f| {
                 intersection(pos.viewport, f).is_some()
@@ -280,7 +306,10 @@ impl Walk<'_> {
                 self.visit_page(&node);
             }
         }
-        let Some(viewport) = self.scope.clip(&role, pos.viewport, frame, web) else {
+        let Some(viewport) =
+            self.scope
+                .clip(&role, pos.viewport, pos.page_bounds, frame, web, chromium)
+        else {
             return;
         };
         pos.viewport = viewport;
@@ -490,8 +519,10 @@ impl Scope {
         self,
         role: &str,
         viewport: [f64; 4],
+        page_bounds: [f64; 4],
         frame: Option<[f64; 4]>,
         web: bool,
+        chromium: bool,
     ) -> Option<[f64; 4]> {
         let Some(f) = frame.filter(|f| f[2] > 0. && f[3] > 0.) else {
             // Layout groups can have empty bounds despite visible children.
@@ -504,6 +535,14 @@ impl Scope {
         }
         // Web overflow containers often have the generic group role.
         if web && role == "AXGroup" {
+            // Chromium's AXTree already applies ancestor CSS clips to child
+            // bounds. A group that intersects the current viewport yet extends
+            // past it inside page_bounds came from an unclipped wrapper (such
+            // as a scrolled `height: 100%` app root); restore against page_bounds
+            // instead of keeping the viewport shrunk to the wrapper's top strip.
+            if chromium && intersection(viewport, f).is_some() {
+                return intersection(page_bounds, f).or(Some(viewport));
+            }
             return intersection(viewport, f).or(Some(viewport));
         }
         Some(viewport)
@@ -647,13 +686,20 @@ mod tests {
         let window = [20., 50., 500., 300.];
         let margin = [20., -644., 500., 700.];
         let viewport = Scope::Layout
-            .clip("AXPage", window, Some(margin), false)
+            .clip("AXPage", window, window, Some(margin), false, false)
             .unwrap();
         assert_eq!(viewport, [20., 50., 500., 6.]);
         assert!(intersection(viewport, [40., -600., 420., 400.]).is_none());
         assert!(
             Scope::Layout
-                .clip("AXPage", window, Some([20., 350., 500., 700.]), false)
+                .clip(
+                    "AXPage",
+                    window,
+                    window,
+                    Some([20., 350., 500., 700.]),
+                    false,
+                    false
+                )
                 .is_none()
         );
     }
@@ -663,15 +709,15 @@ mod tests {
         let window = [0., 0., 800., 600.];
         let region = [30., 120., 500., 400.];
         assert_eq!(
-            Scope::Web.clip("AXGroup", window, Some(region), true),
+            Scope::Web.clip("AXGroup", window, window, Some(region), true, false),
             Some(region)
         );
         assert_eq!(
-            Scope::Web.clip("AXGroup", window, Some([0.; 4]), true),
+            Scope::Web.clip("AXGroup", window, window, Some([0.; 4]), true, false),
             Some(window)
         );
         assert_eq!(
-            Scope::Window.clip("AXGroup", window, Some(region), false),
+            Scope::Window.clip("AXGroup", window, window, Some(region), false, false),
             Some(window)
         );
         assert!(Scope::Web.starts_at("AXWebArea", None));
@@ -679,5 +725,38 @@ mod tests {
         assert!(Scope::Pdf.starts_at("AXGroup", Some("AXSharedDocumentContainer")));
         assert!(Scope::Pdf.starts_at("AXPage", None));
         assert!(!Scope::Pdf.starts_at("AXGroup", Some("AXCollectionList")));
+    }
+
+    #[test]
+    fn chromium_scrolled_unclipped_wrappers_preserve_full_page_viewport() {
+        let page = [0., 148., 1312., 700.];
+        // Scrolled halfway: `#react-root` narrows viewport to the top strip,
+        // then full-height `<main>` inside it restores the page bounds.
+        let wrapper = [0., 148., 1312., 120.];
+        let narrowed = Scope::Web
+            .clip("AXGroup", page, page, Some(wrapper), true, true)
+            .unwrap();
+        assert_eq!(narrowed, wrapper);
+        assert_eq!(
+            Scope::Web.clip("AXGroup", narrowed, page, Some(page), true, true),
+            Some(page)
+        );
+        // A truly disjoint element outside a clipping scroll container must
+        // not widen the narrowed viewport.
+        let scroll_box = [24., 200., 952., 280.];
+        let above_clip = [24., 136., 952., 24.];
+        assert_eq!(
+            Scope::Web.clip("AXGroup", scroll_box, page, Some(above_clip), true, true),
+            Some(scroll_box)
+        );
+        // Bounded clamped-wrapper pass-through lets deep single-child SPA
+        // wrappers pass while keeping branching scrolled-out rows bounded.
+        assert!(allow_clamped_group(0, 1));
+        assert!(allow_clamped_group(7, 1));
+        assert!(!allow_clamped_group(8, 1));
+        assert!(allow_clamped_group(2, 3));
+        assert!(!allow_clamped_group(4, 3));
+        assert!(!allow_clamped_group(0, 0));
+        assert!(!allow_clamped_group(0, 9));
     }
 }
