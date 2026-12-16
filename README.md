@@ -14,11 +14,18 @@ two expected errors.
 
 ## Give a coding agent one window
 
-Use the [experimental CLI](CLI.md) to share a specific Mac window for a
-few minutes. An agent can request screenshots and, if you allow it, short
-silent recordings. AppShots pairs each capture with readable Markdown from
-macOS Accessibility when available. In Ghostty, it labels visible panes
-and skips inactive tabs. Video Markdown describes the start of the clip.
+Point your agent to the [AppShots skill](.agents/skills/appshots/SKILL.md)
+and tell it which window it can inspect. Try a request like this one.
+
+> Use AppShots to record the local API test in a dedicated Ghostty window.
+> Check that each curl response matches the server log. Save the video
+> locally and tell me which checks passed.
+
+The [experimental CLI](CLI.md) lets an agent request screenshots and, if
+you allow it, short silent recordings of that window. AppShots pairs
+each capture with readable Markdown from macOS Accessibility when available.
+In Ghostty, it labels visible panes and skips inactive tabs. Video Markdown
+describes the start of the clip.
 
 ## Capture a window
 

@@ -1,0 +1,4 @@
+interface:
+  display_name: "AppShots"
+  short_description: "Inspect a Mac window or record a local test"
+  default_prompt: "Use $appshots to inspect the shared window and verify what happened."

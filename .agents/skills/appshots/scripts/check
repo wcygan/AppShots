@@ -1,0 +1,68 @@
+#!/bin/sh
+set -eu
+
+case "${1:-}" in
+    -h|--help)
+        cat <<'HELP'
+Usage: check [PATH_TO_APPSHOTS_CLI]
+Check this Mac for the optional menu app and run the CLI's permission check.
+Without a path, try PATH then the checkout containing this skill. No launch
+of the menu app, install, permission prompt, window capture or upload.
+Exit 0 if this launcher can host a share, 1 if unavailable, 2 on bad usage.
+A client using an existing share only needs the CLI, socket and file access.
+HELP
+        exit 0 ;;
+    -*) echo "See check --help" >&2; exit 2 ;;
+esac
+[ "$#" -le 1 ] || exit 2
+if [ "$(uname -s)" != Darwin ]; then
+    echo "Requires macOS 14.4 or later. Skipped app, CLI and permissions." >&2
+    exit 1
+fi
+version=$(sw_vers -productVersion)
+echo "macOS $version"
+if ! echo "$version" | awk -F. '{exit !($1 > 14 || ($1 == 14 && $2 >= 4))}'; then
+    echo "Requires macOS 14.4 or later. Skipped app, CLI and permissions." >&2
+    exit 1
+fi
+
+root=$(cd "$(dirname "$0")/../../../.." && pwd -P)
+app=$(osascript -l JavaScript -e '
+    ObjC.import("AppKit")
+    const url = $.NSWorkspace.sharedWorkspace.URLForApplicationWithBundleIdentifier("dev.wcygan.AppShots")
+    if (url && !url.isNil()) ObjC.unwrap(url.path)' 2>/dev/null || true)
+found=false
+for bundle in "$app" /Applications/AppShots.app "$HOME/Applications/AppShots.app" "$root/target/AppShots.app"; do
+    if [ -n "$bundle" ] && [ -x "$bundle/Contents/MacOS/AppShots" ]; then
+        echo "Optional menu app found at $bundle"
+        found=true
+        break
+    fi
+done
+if [ "$found" = false ]; then
+    echo "Optional menu app not found. CLI capture works independently."
+fi
+
+cli=${1:-}
+if [ -z "$cli" ]; then
+    cli=$(command -v appshots-cli || true)
+    if [ -z "$cli" ] && [ -f "$root/src/bin/appshots-cli/main.rs" ]; then
+        for profile in debug release; do
+            if [ -x "$root/target/$profile/appshots-cli" ]; then
+                cli="$root/target/$profile/appshots-cli"
+                break
+            fi
+        done
+    fi
+fi
+if [ ! -f "$cli" ] || [ ! -x "$cli" ]; then
+    echo "CLI unavailable. Supply its executable path or build appshots-cli. Skipped permission checks." >&2
+    exit 1
+fi
+echo "CLI found at $cli"
+grants=$("$cli" doctor)
+printf '%s\n' "$grants"
+if [ "$(printf '%s' "$grants" | plutil -extract screen_recording raw -o - -)" != true ]; then
+    echo "This launcher needs Screen Recording to host a share." >&2
+    exit 1
+fi

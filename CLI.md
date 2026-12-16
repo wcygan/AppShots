@@ -12,6 +12,18 @@ same window changes what the agent can see. Captures stay local until a
 client reads or shares them. That read may immediately send content to its
 model. Approve the intended recipient and data before giving an agent access.
 
+## Give an agent the skill
+
+Point the agent at [SKILL.md](.agents/skills/appshots/SKILL.md) or use
+`$appshots` in a harness that discovers this checkout's skills. Give it
+an existing session or identify the test window and the captures it may
+make. Specify what it can send to its model and what should stay local.
+
+From a trusted checkout, run `.agents/skills/appshots/scripts/check` to
+locate the optional menu app, find the CLI and check the current launcher's
+permissions. Pass an explicit executable path for a custom build. You can
+also give an agent just the skill file. It includes the manual checks.
+
 ## Start a share
 
 From this checkout, build the standalone binary. This leaves the running
