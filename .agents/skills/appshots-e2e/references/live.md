@@ -10,6 +10,9 @@ Use the guide's separate browser fixture for a real text selection.
 
 Focus the intended desktop chat, then the fixture. Check **Auto-paste** in
 the camera menu names the expected app. Keep that chat stable through delivery.
+When checking via Accessibility, open the status menu and confirm
+`AXSelected` on the status item first. A hidden menu can still expose
+children with the previous label. Close the menu and verify source focus.
 For manual tests use **Copy Window** or **Stop and Copy**. Turn Image Only off and
 Preview Before Sharing on. Verify the foreground process and fixture title
 immediately before triggering. With native event automation, the default
@@ -42,7 +45,9 @@ Drive one foreground case at a time.
 
 Check that AppShots left the draft unsent and added exactly one PNG and its
 matching Markdown, or one reference line for Antigravity. Verify both names
-in the receiving UI. T3's remove-button count can underreport attachments.
+in the receiving UI. T3 can expose one Remove button for the PNG and
+a separate “File attachment” button inside the editor for the Markdown.
+Check both names within the same composer, excluding the transcript.
 Run `"$qa/challenge" pair "$page" "$png"` against that capture. This checks
 the two tokens and cannot certify that the rest of the window is private.
 

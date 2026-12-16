@@ -275,16 +275,20 @@ impl Encoder {
             )
             .map_err(|_| ENCODE)?;
             let bitrate = (w * h * 2).clamp(500_000, 4_500_000);
+            // ScreenCaptureKit can pause for seconds between updates.
+            // Keep decode and presentation order aligned across those gaps.
             let compression = NSDictionary::from_slices(
                 &[
                     AVVideoAverageBitRateKey.ok_or(ENCODE)?,
                     AVVideoMaxKeyFrameIntervalKey.ok_or(ENCODE)?,
                     AVVideoExpectedSourceFrameRateKey.ok_or(ENCODE)?,
+                    AVVideoAllowFrameReorderingKey.ok_or(ENCODE)?,
                 ],
                 &[
                     &*NSNumber::new_usize(bitrate),
                     &*NSNumber::new_i32(FPS * 2),
                     &*NSNumber::new_i32(FPS),
+                    &*NSNumber::new_bool(false),
                 ],
             );
             let settings = NSDictionary::<NSString, AnyObject>::from_slices(
@@ -327,14 +331,18 @@ impl Encoder {
     }
 
     fn finish(self, last: Frame, end: CMTime) -> Result<AudioSources> {
-        // SAFETY: An idle window can emit a single frame for the entire clip.
-        // Repeat the final image once with a new timestamp to cover that tail.
+        // SAFETY: Copy only the timing of the last complete screen sample.
+        // A sample at the session end can be marked discardable. Put the
+        // repeat one frame inside playback so a seek into an idle tail
+        // still has a frame to decode. Keep at least one interval between
+        // samples and leave the audio timeline unchanged.
         unsafe {
             let time = last.0.presentation_time_stamp();
-            if end.subtract(time).seconds() > 1.0 / f64::from(FPS) {
+            let interval = CMTime::new(1, FPS);
+            if end.subtract(time).seconds() > 2.0 / f64::from(FPS) {
                 let timing = CMSampleTimingInfo {
-                    presentationTimeStamp: end,
-                    duration: CMTime::new(1, FPS),
+                    presentationTimeStamp: end.subtract(interval),
+                    duration: interval,
                     decodeTimeStamp: kCMTimeInvalid,
                 };
                 let mut ptr = std::ptr::null_mut();

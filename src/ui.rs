@@ -1,19 +1,23 @@
 mod indicator;
 mod options;
 mod setup;
-use crate::permissions::Permission;
+use crate::permissions::{Grants, Permission};
 use crate::shortcut::Shortcut;
 use appshots::capture::Target;
 use appshots::clipboard::Destination;
 use appshots::context::Shot;
 use appshots::video::{self, AudioSources};
 use objc2::{
-    DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained,
-    runtime::AnyObject, sel,
+    DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+    rc::Retained,
+    runtime::{AnyObject, ProtocolObject},
+    sel,
 };
 use objc2_app_kit::*;
 use objc2_av_foundation::AVAuthorizationStatus;
-use objc2_foundation::{NSObject, NSPoint, NSRect, NSSize, NSString, NSUserDefaults, ns_string};
+use objc2_foundation::{
+    NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSUserDefaults, ns_string,
+};
 use setup::Setup;
 use std::cell::{Cell, OnceCell};
 use std::time::{Duration, Instant};
@@ -27,6 +31,8 @@ pub enum MenuAction {
 
 struct MenuState {
     action: Cell<Option<MenuAction>>,
+    target: Cell<Option<Destination>>,
+    target_item: Retained<NSMenuItem>,
     setup: OnceCell<Setup>,
     show_setup: Cell<bool>,
     preview: Retained<NSMenuItem>,
@@ -37,6 +43,36 @@ struct MenuState {
     mic: Retained<NSMenuItem>,
 }
 
+fn target_title(grants: Grants, target: Option<Destination>) -> String {
+    if !grants.screen {
+        return "Capture unavailable · Allow Screen Recording".into();
+    }
+    if !grants.accessibility {
+        return "Copy only · Allow Accessibility to enable paste".into();
+    }
+    target.map_or_else(
+        || "Copy only · Focus an assistant to enable paste".into(),
+        |dest| format!("Auto-paste · {}", dest.name()),
+    )
+}
+
+#[test]
+fn a_remembered_client_does_not_override_missing_permissions() {
+    let client = Some(Destination::T3Code);
+    let mut grants = Grants {
+        screen: false,
+        accessibility: true,
+    };
+    assert!(target_title(grants, client).starts_with("Capture unavailable"));
+    grants.screen = true;
+    grants.accessibility = false;
+    assert_eq!(target_title(grants, client), target_title(grants, None));
+    assert!(target_title(grants, client).starts_with("Copy only"));
+    grants.accessibility = true;
+    assert!(target_title(grants, None).starts_with("Copy only"));
+    assert_eq!(target_title(grants, client), "Auto-paste · T3 Code");
+}
+
 define_class!(
     // SAFETY: NSObject has no subclass requirements. AppKit invokes these
     // one-argument actions on the main thread.
@@ -44,6 +80,18 @@ define_class!(
     #[thread_kind = MainThreadOnly]
     #[ivars = MenuState]
     struct Actions;
+
+    // SAFETY: The status menu and its delegate live on the main thread.
+    unsafe impl NSObjectProtocol for Actions {}
+    unsafe impl NSMenuDelegate for Actions {
+        #[unsafe(method(menuNeedsUpdate:))]
+        fn update_menu(&self, _menu: &NSMenu) {
+            // Check when the menu opens, without polling grants on idle ticks.
+            let state = self.ivars();
+            let title = target_title(Grants::current(), state.target.get());
+            state.target_item.setTitle(&NSString::from_str(&title));
+        }
+    }
 
     impl Actions {
         #[unsafe(method(captureWindow:))]
@@ -151,8 +199,6 @@ pub struct Ui {
     capture_item: Retained<NSMenuItem>,
     copy_item: Retained<NSMenuItem>,
     paths_item: Retained<NSMenuItem>,
-    target_item: Retained<NSMenuItem>,
-    target: Option<Destination>,
     discard_item: Retained<NSMenuItem>,
     actions: Retained<Actions>,
     status: Retained<NSMenuItem>,
@@ -177,12 +223,13 @@ impl Ui {
         status.setTitle(ns_string!("AppShots"));
         menu.addItem(&status);
         let target_item = NSMenuItem::new(mtm);
-        target_item.setTitle(ns_string!("Copy only · Focus an assistant to enable paste"));
         menu.addItem(&target_item);
         menu.addItem(&NSMenuItem::separatorItem(mtm));
 
         let choices = MenuState {
             action: Cell::new(None),
+            target: Cell::new(None),
+            target_item,
             setup: OnceCell::new(),
             show_setup: Cell::new(false),
             preview: NSMenuItem::new(mtm),
@@ -305,6 +352,7 @@ impl Ui {
                 ns_string!("q"),
             );
         }
+        menu.setDelegate(Some(ProtocolObject::from_ref(&*actions)));
         item.setMenu(Some(&menu));
         let ui = Self {
             item,
@@ -312,8 +360,6 @@ impl Ui {
             capture_item,
             copy_item,
             paths_item,
-            target_item,
-            target: None,
             discard_item,
             status,
             notice: None,
@@ -355,7 +401,7 @@ impl Ui {
                     && entry != self.capture_item
                     && entry != self.copy_item
                     && entry != self.paths_item
-                    && entry != self.target_item
+                    && entry != self.actions.ivars().target_item
                 {
                     entry.setHidden(active);
                 }
@@ -420,7 +466,10 @@ impl Ui {
         self.actions.ivars().preview.state() == NSControlStateValueOn
     }
 
-    pub fn review(&self, shot: &Shot, name: &str, dest: Destination) -> bool {
+    pub fn review(&mut self, shot: &Shot, name: &str, dest: Destination) -> bool {
+        // A status-level notice would cover the review until its modal
+        // loop exits and our normal expiry check runs again.
+        self.hide();
         options::preview(self.actions.mtm(), shot, name, dest)
     }
 
@@ -439,7 +488,9 @@ impl Ui {
             return self.actions.ivars().action.take();
         }
         if self.actions.ivars().configure.replace(false) {
+            self.hide();
             let result = options::configure(self.actions.mtm(), shortcut);
+            shortcut.resume_after_modal();
             self.refresh_shortcut(shortcut);
             if let Err(message) = result {
                 self.show(message, 5);
@@ -461,15 +512,8 @@ impl Ui {
         state.action.take()
     }
 
-    pub fn set_target(&mut self, next: Option<Destination>) {
-        if self.target != next {
-            self.target = next;
-            let title = next.map_or_else(
-                || "Copy only · Focus an assistant to enable paste".into(),
-                |dest| format!("Auto-paste · {}", dest.name()),
-            );
-            self.target_item.setTitle(&NSString::from_str(&title));
-        }
+    pub fn set_target(&self, next: Option<Destination>) {
+        self.actions.ivars().target.set(next);
     }
 
     pub fn image_only(&self) -> bool {

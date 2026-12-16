@@ -1,0 +1,56 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>AppShots Viewport Fixture — Selection Study</title>
+<style>
+  body { margin: 40px 70px; background: #154681; color: white; font: 21px/1.35 system-ui; }
+  h1, h2, p { margin: 0 0 12px; }
+  #host { margin: 18px 3px; padding: 9px 20px; background: #144f50; }
+  iframe { width: 690px; height: 206px; border: none; }
+</style>
+<h1>Indigo Lighthouse</h1>
+<h2>Weather readings</h2>
+<p>Double-click the middle word below.</p>
+<div id="host"></div>
+<p>Important footer</p>
+<template>
+  <style>
+    ::selection { background: #fd017e; color: white; }
+    input, textarea, #word { color: white; font: 29px/1.7 system-ui; margin: 10px 5px; padding: 1px 12px; }
+    input, textarea { background: #174b68; border: 2px solid #559bd0; width: 510px; }
+  </style>
+  <p>Center paragraph</p>
+  <div id="word">Study  Quartzite  patterns</div>
+  <p>Tide reported</p>
+</template>
+<script>
+  // Leave the selection to the tester. A range set by the page can have
+  // different focus and Accessibility behavior from a double-click.
+  const mode = location.hash.slice(1);
+  const host = document.querySelector("#host");
+  const template = document.querySelector("template");
+  function fill(root) {
+    const content = template.content.cloneNode(true);
+    const word = content.querySelector("#word");
+    if (mode.endsWith("edit")) {
+      word.contentEditable = "true";
+      word.spellcheck = false;
+    } else if (mode.endsWith("field") || mode.endsWith("area")) {
+      const field = document.createElement(mode.endsWith("area") ? "textarea" : "input");
+      field.spellcheck = false;
+      field.value = word.textContent;
+      word.replaceWith(field);
+    }
+    root.append(content);
+  }
+
+  if (mode.startsWith("frame")) {
+    const frame = document.createElement("iframe");
+    frame.onload = () => fill(frame.contentDocument.body);
+    frame.srcdoc = "<style>body {background: #144f50; color: white; font: 20px system-ui; margin: 0 20px} p {margin: 8px}</style><body></body>";
+    host.append(frame);
+  } else if (mode.startsWith("shadow")) {
+    fill(host.attachShadow({ mode: mode === "shadowclosed" ? "closed" : "open" }));
+  } else {
+    fill(host);
+  }
+</script>

@@ -60,10 +60,13 @@ struct History<T> {
 impl<T> History<T> {
     fn observe(&mut self, pid: i32, at: Instant, client: Option<T>) {
         // Returning to A to paste must not clobber a newer user choice B.
-        if self.activating.take().is_some_and(|(expected, start)| {
-            pid == expected && at.saturating_duration_since(start) < Duration::from_secs(4)
-        }) {
-            return;
+        if let Some((expected, start)) = self.activating {
+            if at.saturating_duration_since(start) >= Duration::from_secs(4) {
+                self.activating = None;
+            } else if pid == expected && at >= start {
+                self.activating = None;
+                return;
+            }
         }
         if client.is_some() {
             self.last = client;
@@ -93,7 +96,10 @@ impl Focus {
                     .and_then(|info| info.objectForKey(NSWorkspaceApplicationKey))
                     .and_then(|value| value.downcast::<NSRunningApplication>().ok())
                 {
-                    let _ = sender.send(Event::Activated(app, Instant::now()));
+                    // Refresh before a quick menu open can display the last
+                    // tick's destination. The next tick still drains events
+                    // in order and leaves an in-progress capture pinned.
+                    crate::notify_ui(&sender, Event::Activated(app, Instant::now()));
                 }
             });
             workspace
@@ -193,4 +199,19 @@ fn unexpected_or_late_activation_is_a_real_user_choice() {
         h.observe(pid, now + Duration::from_secs(delay), Some(pid));
         assert_eq!(h.last, Some(pid));
     }
+}
+
+#[test]
+fn unrelated_activations_do_not_consume_the_automatic_return() {
+    let now = Instant::now();
+    let mut h = History {
+        last: Some("T3"),
+        activating: Some((1, now)),
+    };
+    h.observe(3, now, None);
+    h.observe(2, now, Some("Claude"));
+    h.observe(1, now, Some("T3"));
+    assert_eq!(h.last, Some("Claude"));
+    h.observe(1, now, Some("T3"));
+    assert_eq!(h.last, Some("T3"));
 }

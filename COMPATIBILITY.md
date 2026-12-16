@@ -5,24 +5,43 @@ and text, a draft receives the intended representation once, and a model
 can independently read both parts. Only the last check demonstrates
 end-to-end delivery. AppShots itself never submits a draft.
 
+[Sources](#capture-checks) · [Browsers](#browser-viewport-checks) ·
+[Editors](#native-applications-and-editors) · [Performance](#screenshot-performance) ·
+[Video](#video-seeking-and-shortcuts-in-050) · [Troubleshooting](#diagnose-the-first-failing-check)
+
 ## Tested destinations
 
-On 2026-12-15, AppShots 0.2.0 on Apple silicon, macOS 26.5.2 (25F84),
-captured a synthetic AppKit window with one token painted in the PNG
-and another exposed through Accessibility. Each desktop test used the
-global shortcut, a clean draft and a separate test action to submit it.
-The CLI tests passed the actual Terminal Agent clipboard line as prompt
-data in a disposable directory. Every listed model returned both tokens.
+On 2026-12-16, signed AppShots 0.5.0 development builds on Apple silicon,
+macOS 26.5.2 (25F84), captured a 720 × 360 point AppKit window at 2×.
+Each run used a fresh random pair, one token painted only in the PNG and
+one exposed only through Accessibility. Each desktop test used the global
+shortcut, a clean draft, preview and a separate test action to submit the
+verified pair once. CLI tests used **Copy Window Paths** in a separate
+empty workspace for each client. All eight final replies contained both
+tokens in order. Neither filenames nor prompts supplied the answers.
 
 | Destination and tested version | What reaches the draft or prompt | Result |
 | --- | --- | --- |
-| T3 Code Nightly 0.1.17-nightly.20261215.6288 | PNG and Markdown file URLs | Both read |
-| Codex / ChatGPT 26.1212.21740 | PNG and Markdown file URLs | Both read |
-| Claude Desktop 19.28495.1, Code tab | PNG and Markdown file URLs | Both read |
+| T3 Code Nightly 0.1.17-nightly.20261215.6288 | PNG thumbnail and inline Markdown chip | Both read |
+| Codex / ChatGPT 26.1212.21740 | Both file URLs in a project-free chat | Both read |
+| Claude Desktop 19.28495.1, Code tab | Both file URLs in a fresh local session | Both read |
 | Antigravity 2.41.1 | One line with two local paths | Both read |
-| codex-cli 0.177.4 | Terminal Agent line | Both read |
-| Claude Code 2.1.322 | Terminal Agent line | Both read |
-| agy 1.5.31 | Terminal Agent line | Both read |
+| codex-cli 0.177.4 | One line with two local paths | Both read |
+| Claude Code 2.1.322 | One line with two local paths | Both read |
+| agy 1.5.31 | One line with two local paths | Both read |
+| Pi 1.7.0 with `openai-codex/gpt-6.2-sol` | One line with two local paths, only the Read tool enabled | Both read |
+
+**T3 Code** started with the project selector focused. AppShots found the
+composer and pasted once. Only the PNG had a Remove button. The Markdown
+filename appeared on a file attachment button inside the editor. The
+[optional draft check](spec.md#verification) now checks both controls
+within the same composer and requires the two filenames generated for
+that run. It checks for an empty draft before copying and again just
+before pasting. In a fresh chat the check recognized both files without
+submitting anything.
+It left the clipboard unchanged for a different title, existing files
+and an existing text draft. Recheck the button labels and composer
+structure after a T3 update or language change.
 
 **Codex** was the running ChatGPT.app with bundle ID `com.openai.codex`.
 The separate older Codex.app shares that ID and was not tested independently.
@@ -35,6 +54,96 @@ screenshot alone. **Copy Window Paths** always copies paths and never types
 into a terminal. Paste into an agent's prompt with access to the same
 filesystem. A remote process or restricted sandbox may be unable to read
 the temporary directory. Use a file-capable client in that case.
+
+For **Copy Window Paths**, also test a PNG and a pair on a private
+pasteboard with a custom temporary directory. A space, apostrophe, mixed
+quotes or backslash could split one filename into several tokens or
+change it. With quotes around each ambiguous path, all 12 clipboard
+checks passed across six folder names, including ASCII and Unicode names.
+Folders containing a tab, a newline or a Unicode line separator caused
+all six writes to be declined without replacing the clipboard. These
+checks parsed the text locally and opened the files. The live receipts
+above used the Mac's usual temporary directory.
+
+**Pi** listed its default model without image support. The receipt test
+used an image-capable model on an already configured account for that
+invocation only. The test ran in memory with no extensions, MCP, project
+instructions or shell tool. Both files stayed unchanged. OpenCode 1.18.18
+reported no credentials here, so its model receipt remains unverified.
+
+## Video seeking and shortcuts in 0.5.0
+
+On 2026-12-16, a signed development build recorded a static 1440 × 720
+synthetic window on the built-in display. Apple’s image generator could
+read all eight requested times in the original 29.95 s MP4, holding a
+previous frame. [FFmpeg 9.0.2 input seeking](https://ffmpeg.org/ffmpeg.html#Main-options)
+discarded earlier frames. It returned no image at the midpoint of a
+1.69 s clip or at 25% of the longer clip. The last packet was marked
+for discard at the [session end](https://developer.apple.com/documentation/avfoundation/avassetwriter/endsession%28atsourcetime%3A%29).
+
+AppShots now repeats the last idle frame one interval inside playback.
+Disabling [frame reordering](https://developer.apple.com/documentation/avfoundation/avvideoallowframereorderingkey)
+also eliminated large negative video decode timestamps in these files.
+Changing only reordering left the seek failure. Both revised clips passed
+all five seeks. File size depends on motion. One busy 4.3 s sample grew
+from 887 to 964 KB. An exact seek within the last frame can still yield
+no image. To review a specific instant in a static segment, use a player
+that shows the frame covering that time.
+
+An additional packet check passed on 18 revised clips, including
+short, mostly idle and moving windows. All 16 clips at least one second
+long decoded at all five seek positions. On 14 earlier clips selected
+to test regressions, the checker detected 12 with reordered frames and
+two with a discarded final sample. These are local decoder tests.
+
+- A click through the recording outline started six changes in position
+  and tone. All six matched in order, with no 1510 Hz control tone from
+  a separate process. The Markdown retained the original label after
+  the click changed it. The microphone stayed off.
+- Esc, menu discard, preview cancellation and clipboard replacement
+  prevented delivery. A new press, **Stop and Copy** and **Stop and Copy
+  Paths** finalized the correct clip. Holding through the limit kept
+  review and the clipboard waiting for release. The MP4 lasted 29.96 s.
+- A temporary ⌃⌥S binding supported taps and hands-free recording.
+  Image Only produced a PNG with TIFF for manual copy or one MP4 URL.
+  With hold disabled, even a 984 ms press produced a screenshot.
+  Relaunch restored the existing two-Command shortcut. The test left
+  the saved preference unchanged.
+- Press the custom shortcut again during a preview, then cancel. Repeat
+  after returning to the source, including two extra presses. Each of
+  these cases previously opened a second review after cancellation.
+  With queued presses discarded on exit, six trials including controls
+  returned to the source with an unchanged clipboard and no second
+  review. The next deliberate press still opened one review.
+- On this authorized Mac, [modifier change notifications](https://developer.apple.com/library/archive/documentation/Cocoa/Conceptual/EventOverview/MonitoringEvents/MonitoringEvents.html)
+  let AppShots check the Command chord between timer ticks. A diagnostic
+  compared both methods on the same 320 synthetic overlaps of 2–52 ms
+  in both key orders. Timer polling alone detected 200. The combined
+  check detected 314, missing six of the 40 two-millisecond overlaps.
+  Median detection time among detected presses fell from 6.4 to 2.1 ms.
+  This measures shortcut detection only.
+- With Image Only and no assistant selected, compare 5, 10, 15, 24 and
+  52 ms overlaps on the synthetic card. Before the change, 24/30 trials
+  copied the image. Afterward 50/50 copied it once and kept source focus.
+  Verify both clipboard formats, image identity and cancellation. The
+  fallback on a Mac without event access still needs separate testing.
+- In the same Image Only setup, alternate the timing of main-thread
+  checks within one build. Use 41 and 113 ms taps, four warm-ups and 40
+  trials per method and shortcut. All 168 taps produced one correct copy.
+  Advancing the next timer tick when work finishes reduced median time
+  from capture completion to UI handling from 10.8 to 0.06 ms with both
+  Command keys and 8.7 to 0.05 ms with ⌃⌥S. Median time from key down
+  to copy, including the tap, fell from 129 to 122 ms and 141 to 132 ms
+  respectively. Six video previews displayed the expected first frame.
+  Running modal review directly inside a main-queue callback had left
+  the player black even though the saved movie decoded correctly.
+- In both a regular and a full-screen Space, review appeared above the
+  captured window. The source could retain keyboard focus with the default
+  shortcut. A single click on Cancel dismissed review and left the source
+  active and the clipboard unchanged. Apple treats [activation as a request](https://developer.apple.com/documentation/appkit/nsapplication/activate%28%29).
+
+These checks cover local recording and transfer. Earlier video receipt
+and microphone checks are listed below.
 
 ## Video and audio in 0.4.0
 
@@ -83,7 +192,13 @@ decoded beginning, middle and end for order, legibility and window identity.
 
 Use the [local movie checker](.agents/skills/appshots-e2e/scripts/movie)
 with the values from the fixture. It uses Python 3 and ffprobe. The optional
-tone check uses FFmpeg and expects one dominant pure tone at a time.
+tone and seek checks use FFmpeg. Use one dominant pure tone at a time.
+For clips at least one second long, `--seeks` checks for nonnegative,
+increasing video timestamps and a usable sample in the last 100 ms. It
+also requires a decoded frame at 1%, 25%, 50%, 75% and 90% in separate
+processes. The packet check covers only video because AAC can start with
+[priming samples](https://developer.apple.com/documentation/quicktime-file-format/appendix_g_audio_priming_handling_encoder_delay_in_aac).
+Inspect the frames as well.
 For example, the synthetic receipt run used the following checks with
 `movie` set to the verified file from this capture.
 
@@ -91,7 +206,7 @@ For example, the synthetic receipt run used the following checks with
 qa=.agents/skills/appshots-e2e/scripts
 "$qa/movie" "$movie" --marker "Citrine marker K72" \
   --tones 420 750 560 920 420 750 --reject-hz 1320
-"$qa/movie" "$silent_movie" --silent
+"$qa/movie" "$silent_movie" --silent --seeks
 ```
 
 Generate fresh answers for independent model tests. With submission
@@ -144,8 +259,9 @@ sh run.sh --check-clients
 The second command reports the client, version, paired format and status.
 It requests Electron accessibility where needed and uses the production
 composer search. It does not activate a client, read draft values, capture,
-paste or submit. CLI rows run only `--version` on tools in PATH. A successful
-command means the report ran. Inspect each status. For a local record of
+paste or submit. CLI rows run only `--version` on tools in PATH, while
+the desktop checks run. Pi is optional. A successful command means
+the report ran. Inspect each status. For a local record of
 version and selector changes, use this optional comparison.
 
 ```sh
@@ -195,11 +311,21 @@ For CLI automation, pass the verified synthetic reference plus the question
 as **one quoted argument** in a disposable working directory. Never evaluate
 clipboard text or automatically pipe the general clipboard to a provider.
 These were the invocation forms used with a verified synthetic `prompt`.
+Score only the final answer from [Codex](https://learn.chatgpt.com/docs/non-interactive-mode),
+[Claude Code](https://code.claude.com/docs/en/cli-reference),
+[Antigravity CLI](https://antigravity.google/docs/cli/headless/) or
+[Pi](https://docs.pi.dev/latest/cli). For Pi, use `pi --list-models` to
+choose a configured model with image support. Its `--offline` flag
+suppresses automatic network activity. An explicit prompt still goes
+to the provider.
 
 ```sh
-codex exec --skip-git-repo-check --ephemeral --sandbox read-only "$prompt"
-claude -p --no-session-persistence --tools Read --allowedTools Read -- "$prompt"
-agy --sandbox --print-timeout 80s -p "$prompt"
+codex exec --skip-git-repo-check --ephemeral --sandbox read-only --json "$prompt"
+claude -p --no-session-persistence --tools Read --allowedTools Read --output-format json -- "$prompt"
+agy --sandbox --print-timeout 80s --output-format json -p "$prompt"
+pi --offline --no-context-files --no-approve --no-extensions --no-mcp \
+  --no-prompt-templates --no-skills --no-themes --tools read --no-session \
+  --model "$model" --thinking low --print "$prompt"
 ```
 
 ## Capture checks
@@ -211,7 +337,7 @@ a display to the left of the main display and a full-screen Space. Accept a
 missing Markdown file on ambiguous focus. Reject a different document,
 a strip or a desktop screenshot.
 
-This run exercised real windows, temporary virtual displays at 1440 × 900
+Earlier checks exercised real windows, temporary virtual displays at 1440 × 900
 and 1280 × 800 (including a negative origin), and full-screen Spaces.
 Physical multi-monitor hardware and every possible display arrangement
 remain unverified.
@@ -219,9 +345,15 @@ remain unverified.
 | Source | What to look for |
 | --- | --- |
 | Chrome 159.0.8154.59 | Open [the browser fixture](tests/fixtures/chrome.html). Verify the blue page, both headings, URL and selected “Quartz on the shore”. Exclude the password and masking characters from Markdown. |
-| VS Code 1.151.0 | Use an isolated profile with `editor.accessibilitySupport` set to `on`. Check the selected editor marker. |
+| Safari 27.0 and Firefox 160.0.1 | Use the same page as Chrome. Check page selection, including when Safari also has the address selected. In Firefox, repeat after selecting the text again. |
+| TextEdit 1.20 | Use two plain-text windows with the same filename. Change the selected lines without saving and check the other document is absent. |
+| Script Editor 2.11 | Open two comment-only scripts with the same name. Check selections, unsaved edits and the last visible lines without running either script. |
+| Preview 11.0 | Compare a text PDF at both ends, a graphics-only PDF and a PNG with text exposed by Preview. Verify the page, selection and window independently. |
+| Pages and Numbers 14.4 | With each app freshly launched, check the selected word or cell and nearby text on the first and last screens. Use a separate marker for another open document and an inactive sheet. |
+| VS Code 1.151.0, earlier run | Use an isolated profile with `editor.accessibilitySupport` set to `on`. Check the selected editor marker. |
 | Zed 1.30.2 | The editor exposed no usable AX text. Verified the intended document in the PNG. Expect image-only fallback on this build. |
 | Terminal 2.15 | Check the active terminal's synthetic marker and visible text. |
+| Ghostty 1.4.0 | Check the first page, a middle page and the last page with and without a selection. Include emoji before the last line. |
 | Finder 26.4 | Use two temporary folders. Check the window title and the correct folder's filenames. |
 | T3 Code Nightly | Check the current conversation and visible answer. Navigation and off-screen history should not dominate the output. |
 
@@ -229,6 +361,417 @@ Run `cargo test` on a logged-in Mac for synthetic window order, overlay,
 content ordering, protected fields, shortcuts, retention, pasteboard formats
 and stale-write checks. The native test uses a private pasteboard. See
 [the spec](spec.md) for the optional T3 draft-only check.
+
+### Screenshot performance
+
+On a built-in 2× display running macOS 26.5.2, compare the
+[screenshot configuration](https://developer.apple.com/documentation/screencapturekit/scscreenshotconfiguration)
+with the stream-based still API. Rotate both configurations with both
+PNG writers. The new writer uses ImageIO's lossless
+[Sub and Up filters](https://developer.apple.com/documentation/imageio/kcgimagepropertypngcompressionfilter).
+Use the same synthetic windows, freeze animations, and compare decoded
+RGBA bytes and embedded color profiles. Let transient scroll bars fade.
+
+Across eight windows from 746 × 458 to 3,382 × 2,174 pixels, all eight
+settled images matched. Median time from window preparation through PNG
+and context fell from 36 to 33 ms for a text window, 67 to 63 ms for a
+translucent window, and 119 to 112 ms for a dense pattern. Each median
+uses 30 samples after one warm-up per configuration. These measurements
+exclude launch, preview and paste. Both APIs ran on macOS 26. Earlier
+macOS releases still need testing on their own hardware.
+
+**Image Only and slow windows.** Open a single 880 × 592 point AppKit
+window. Alternate builds with and without a source Accessibility query.
+Have its window title getter answer immediately, wait 32 ms or stall for
+750 ms. The median time through PNG encoding stayed near 52 ms with
+an immediate response, fell from 99 to 53 ms with the short delay and
+fell from 331 to 55 ms with the stall. The stalled query timed out before
+the full delay. In all 168 measured captures the PNG matched the control
+byte for byte and there was no Markdown. With two windows, even if one
+looks like a badge, AppShots still resolves focus before capture.
+
+**Image-only manual copy.** On the same Mac, alternate two writes of a
+single screenshot to a private pasteboard. Compare decoding its PNG in
+AppKit with converting the retained frame using Accelerate and the PNG's
+color profile. In seven fixtures the PNG and TIFF bytes matched their
+respective baselines in all 112 pairs, including a translucent window.
+Retain [straight alpha](https://developer.apple.com/documentation/appkit/nsbitmapimagerep/format/alphanonpremultiplied)
+and the embedded profile when repeating this check. A direct bitmap copy
+changed the TIFF alpha flag and included a display-specific profile.
+
+Median write time fell from 1.8 to 0.9 ms for a 746 × 458 window, 9.4 to
+4.0 ms for the translucent window, and 17.4 to 4.4 ms for a 2,422 × 1,404
+dense pattern. Each median covers 15 samples after one warm-up. These
+measurements exclude capture. Clients receiving PNG alone, file URLs or
+paths skip TIFF conversion entirely.
+
+**Preview.** Rotate the draw order on each frame. Compare an AppKit
+image decoded from the PNG with an [image built from the frozen
+frame](https://developer.apple.com/documentation/appkit/nsimage/init%28cgimage%3Asize%3A%29-8oznv).
+In a 490 × 252 point image view, the rendered pixels matched in all
+126 comparisons across seven synthetic windows. Median time to prepare
+the image and draw it once fell from 14.7 to 3.7 ms for a text editor,
+34.3 to 4.7 ms for the dense pattern and 49.0 to 7.3 ms for the largest
+window. Each median covers 17 draws after one warm-up. These figures
+exclude capture, PNG encoding and opening the review panel.
+
+**Repeated capture.** On macOS 26, alternate the two screenshot APIs
+every 1.5 seconds while switching between two windows at four sizes.
+Check the colors, a covered region, child-window exclusion and a private
+paste. In three hours each API passed 3,598 of 3,600 attempts. During
+rapid Space changes, four attempts returned ScreenCaptureKit error
+`-3811` and no image. Two immediate diagnostic retries also failed.
+AppShots leaves the clipboard alone on a failed screenshot. Switch to a
+stable Space and capture again.
+
+In a separate 80-minute run, capture once a second, alternating between
+a translucent red window and a blue one with a green child at four sizes.
+Write PNG alone 2,400 times and PNG with TIFF 2,400 times to a private
+pasteboard. All 4,800 previews matched the PNG dimensions. The center and
+four corner samples agreed across formats within one level per 8-bit
+channel. Each TIFF kept the PNG's color profile. Each paste into an AppKit
+rich text view produced one attachment, and AppShots detected the next
+clipboard change every time. This exercise used the macOS 26 screenshot API.
+
+### Browser viewport checks
+
+On 2026-12-16, signed development builds on Apple silicon, macOS 26.5.2,
+captured [a synthetic page](tests/fixtures/viewport.html) on the built-in
+Retina display. The table combines 19 viewport cases with 40
+[form cases](#single-line-fields-and-protected-text) per browser. A pass
+requires both visual markers, the right source, nearby text, the expected
+selection or omission, and no excluded text. The 531 images all contained
+both markers. The differences were in the Markdown.
+
+| Browser | Original repeat (a986648) | Updated first | Updated repeat | Median repeat time, original → updated |
+| --- | ---: | ---: | ---: | ---: |
+| Chrome | 16/59 | 59/59 | 59/59 | 167 → 139 ms |
+| Firefox | 16/59 | 33/59 | 59/59 | 169 → 141 ms |
+| Safari | 0/59 | 59/59 | 59/59 | 172 → 138 ms |
+| **Total** | **32/177** | **151/177** | **177/177** | |
+
+For the first capture, open each case in a fresh Chrome or Firefox
+profile or a new single-tab Safari window. For the repeat, switch away
+and back in Chrome and Firefox so the fixture reselects the text. Safari
+keeps the same selection. Alternate the order of builds on the same loaded
+page. Time from source preparation until the PNG and Markdown are ready,
+excluding preview and paste. These are capture checks on synthetic pages.
+See [tested destinations](#tested-destinations) for independent model receipt.
+
+To reproduce individual cases, open the local file with the indicated URL
+fragment and reload it. Keep another tab with a different marker open in
+Chrome and Firefox.
+
+| Fragment | Compare the image with the Markdown |
+| --- | --- |
+| `#top`, `#middle`, `#bottom` | Find both headings, the exact “Quartz on the shore” selection, the center paragraph and footer among 2,300 rows. Reject `FAR-OFF-SENTINEL`, the hidden sentinel and the other tab. |
+| `#sticky`, `#nested`, `#reverse` | Repeat the middle check with pinned items, a nested scroll region and reversed row order. In the first two, also expect “Tidal forecast” and “Current bulletin”. |
+| `#editor` | The selection starts with two spaces, includes a blank line and ends with a tab followed by “return 🦀”. Check both adjacent lines and exclude the distant prefix and suffix. |
+| `#plain`, `#plain-top`, `#plain-end`, `#plain-long` | Check the exact selection with “Center paragraph” above it and “Important footer” below. Exclude every distant marker. The final line in the end case must survive. |
+| `#plain-caret`, `#plain-blur` | Check a caret without a selection, then an unfocused text area. Reject distant text and a Selection block in both. Firefox can still expose the previous range after blur. AppShots checks which control owns it. Chrome can omit the unfocused value. |
+| `#rich`, `#rich-scroll` | The highlighted phrase spans several inline styles. Check the exact phrase and surrounding paragraphs without the scrolled-out prefix. |
+| `#overflow`, `#clipped` | Keep visible text below a short container. Exclude the marker clipped above a scrolling container. |
+| `#frames` | Two embedded pages have independent selections. Never label “Older choice” as the current selection. It remains visible page text. |
+| `#password` | The password is selected. Expect readable page text, no selection block, no password and no string of masking bullets. |
+
+With Accessibility active, compare each build on the same loaded page
+and alternate which build goes first. The baseline (a986648) passed
+10/57 cases across the three browsers. The updated build passed 57/57.
+Both found the expected visual markers in all 57 images. The Markdown
+check required the expected selection or omission, nearby content, URL
+and no password, hidden text, distant marker or unrelated tab marker.
+Safari used a separate single-tab window. These counts describe the 19
+fixtures, including the known omissions above.
+
+First capture is a separate test. Chrome and Safari passed all 19 cases
+each. In a new Firefox profile, 15 selections made before the first
+capture were missing until the fixture selected the text again. All
+19 first shots still had the page URL and headings. Firefox [activates Accessibility
+on a role query](https://github.com/mozilla-firefox/firefox/blob/main/accessible/mac/Platform.mm#L425-L445)
+and [returns its cached selection](https://github.com/mozilla-firefox/firefox/blob/main/accessible/mac/MOXTextMarkerDelegate.mm#L235-L240).
+On some first reads Firefox listed 2,303 children before the page had
+dimensions. Waiting for a visible page recovered the headings within
+the original budget. Its [first glyph query can request a cache](https://github.com/mozilla-firefox/firefox/blob/main/accessible/base/TextLeafRange.cpp#L2278-L2286)
+and return an empty rectangle. Retrying that initial miss recovered the
+neighboring lines on the first shot in all seven plain-text fixtures.
+AppShots leaves the browser's selection alone.
+
+The previous build exhausted the 900-node budget before reaching the
+middle panel in Chrome and Safari. Firefox initially supplied pixels alone.
+The updated walk reached the panel in 51–76 checks across all nine page
+positions and browsers. Chrome clamps scrolled rows to an edge. Firefox and
+Safari supplied positions beyond the viewport. For large sibling lists
+AppShots probes the edges to skip runs of clipped rows. Unusual reading
+orders and missing geometry can still produce incomplete context.
+
+The first version of that search missed pinned items. A second comparison
+used 11 layouts per browser with variations on sticky headers and footers,
+nested scrolling, grids, gaps and reversed order. After reselecting, the
+number with complete nearby text, no distant markers and no truncation
+rose from 10/33 to 33/33. Both pinned items survived in 12/12 applicable
+cases, up from 0/12. The updated walk used 54–94 checks. Median time in
+Accessibility fell from 63 to 26 ms in Chrome, 67 to 22 ms in Firefox and
+48 to 24 ms in Safari. These timings exclude the screenshot and paste.
+
+**Chrome timing.** Alternate builds with a fresh profile and the
+[small fixture](tests/fixtures/chrome.html) in a 1,000 × 654 window,
+then capture twice. Across ten profiles per build, median time from
+source preparation to PNG and Markdown ready changed from 2,294 to
+102 ms on the first capture and 112 to 88 ms on the second. All 40
+captures preserved both headings, URL and selection and excluded the
+password, mask and other tab. Timings exclude app launch, preview and
+paste. [Chromium's application role query](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/chrome/browser/chrome_browser_application_mac.mm#363)
+avoids the two-second delay on its enhanced-UI request. AppShots retains
+that request as a fallback for a slow renderer.
+
+Safari exposed an independent location-bar selection and a page marker
+pointing inside a secure field. Checking both marker endpoints removed the
+masking bullets. In the editor, [WebKit can return an unavailable range](https://github.com/WebKit/WebKit/blob/main/Source/WebCore/accessibility/cocoa/WebAccessibilityObjectWrapperBase.mm#L562-L588)
+and [Firefox can report the entire buffer](https://github.com/mozilla-firefox/firefox/blob/main/accessible/mac/mozTextAccessible.mm#L108-L112).
+Chrome reported 9,050 characters for a selection starting at UTF-16 offset
+32,334. A bounded range request verified against the selected string
+recovered nearby text in both Chrome and Safari. Repeat after browser or
+macOS updates, particularly when range or marker support changes.
+
+**Scrollable editors.** A separate comparison put the selection near the
+top, middle and end of plain text areas and in a longer buffer. Across the
+12 browser and position pairs, an earlier version included 389 distant
+test rows. The updated build included zero and kept both neighboring lines
+and the exact selection in all 12. In Firefox a bounded search uses
+[character bounds](https://developer.apple.com/documentation/applicationservices/kaxboundsforrangeparameterizedattribute).
+In Safari, [screen positions](https://developer.apple.com/documentation/applicationservices/kaxrangeforpositionparameterizedattribute)
+inside the editor work even when a point over the scroll bar reports
+offset zero. Chrome supplied empty bounds and [a whole-value range](https://github.com/chromium/chromium/blob/main/ui/accessibility/platform/browser_accessibility_cocoa.mm#L1941-L1967).
+An excerpt at the caret can still include off-screen lines. An unfocused
+Chrome field with 144 distant rows lost its value. In `#plain-blur` the
+field label remained available.
+
+In rich editors, WebKit sometimes shifted the selected string by one
+character per paragraph break. Its [text markers](https://github.com/WebKit/WebKit/blob/main/Source/WebCore/accessibility/mac/WebAccessibilityObjectWrapperMac.mm#L3905-L3945)
+identified the correct selection. Using paragraph positions also removed
+28 distant rows in Chrome and 64 in Firefox on the scrolled fixture.
+Check rich text after changing browser or editor versions. Safari omitted
+a scripted selection in a separate shadow-root example.
+
+**Page structure.** A group can be smaller than its visible text.
+AppShots checks [which element occupies the text position](https://developer.apple.com/documentation/applicationservices/1462077-axuielementcopyelementatposition)
+inside the page. [Chromium's first answer can be approximate](https://github.com/chromium/chromium/blob/main/ui/accessibility/platform/browser_accessibility_manager.cc#L2106-L2137).
+Bounded repeat checks and a frame check passed 17 Chrome cases including
+visible overflow and clipping on every side. In the two-frame test Chrome
+identified the active selection. Firefox did not expose it after scripted
+selection, and Safari reported conflicting selections while the location
+bar held focus. Both omitted the Selection block.
+
+**Double-click selections.** Open the [selection fixture](tests/fixtures/selection.html)
+and reload it with each fragment. The page never sets a selection. Capture
+once before clicking. Double-click “Quartzite” and capture twice. Compare
+the highlight in the PNG with the exact Selection block in Markdown. Check
+that the surrounding paragraphs remain and the URL belongs to the outer page.
+
+| Fragment | Location of the word |
+| --- | --- |
+| `#ordinary`, `#field` | A paragraph or a text field in the main document |
+| `#shadow`, `#shadowclosed`, `#shadowedit` | An open or closed shadow root, then an editable element in an open root |
+| `#shadowfield`, `#shadowarea` | A text field or text area in a shadow root |
+| `#frame`, `#framefield`, `#frameedit` | A paragraph, text field or editable element in one embedded document |
+
+All 30 initial captures had no selection. After a simulated mouse
+double-click, all 60 captures had the visible highlight and the exact
+word. This includes the Safari shadow root and the Firefox frame. The
+first capture in this experiment had already started Accessibility.
+
+In 20 more fresh Firefox profiles, double-clicking *before* starting
+Accessibility gave a visible highlight and the surrounding text, but
+no Selection block. Simply double-clicking again worked in four of ten
+cases. In the other ten profiles, clicking the nearby “Center paragraph”
+once to clear the highlight before double-clicking the word again worked
+in all ten. This also got Firefox to report focus inside the text fields.
+If a selection is missing, cancel the preview, click outside the field,
+then select again. AppShots never simulates these clicks during capture.
+
+### Single-line fields and protected text
+
+Open the [forms fixture](tests/fixtures/forms.html) in the same browsers
+and repeat each fragment after Accessibility starts. The first shot in
+a fresh Firefox profile can still lack a selection. Both builds captured
+the headings in all 120 cases. The baseline passed 22 of 120 combined
+image and Markdown checks. Safari supplied a selected address in all
+40 baseline cases. The updated build passed 109 of 120 on first capture
+and all 120 on repeat, including the deliberate omissions below. All 11
+first-pass misses were Firefox selections. Two narrow inputs also lacked
+the words beside the selection until it was made again.
+
+| Fragment | Expected result |
+| --- | --- |
+| `#field`, `#search`, `#readonly`, `#unicode`, `#arabic` | Check the highlighted phrase and surrounding text, including right-to-left text. |
+| `#narrow`, `#narrow-blur`, `#combo`, `#combo-blur` | Check the center of a long, horizontally scrolled field with and without a suggestion list. After blur, exclude the previous selection. All four cases must exclude distant markers. |
+| `#bullet-field` | Preserve the leading bullet and the selected text in an ordinary field. |
+| `#amount`, `#amount-blur` | Keep the visible number in both. Chrome and Safari expose its selection when focused. Firefox can expose only the digits. |
+| `#mask-disc`, `#mask-circle`, `#mask-square`, `#mask-blur`, `#mask-single`, `#mask-unicode`, `#mask-all` | The page uses CSS to obscure an ordinary text input. Reject its literal value and masking characters, including during a selection across the field. |
+| `#mask-number`, `#mask-number-blur`, `#mask-number-all` | Omit masked digits while selected, after blur and when the selection crosses the field. |
+| `#mask-area-all`, `#mask-combo-all`, `#mask-rich-all`, `#mask-list` | Exclude masked characters from a text area, a field with suggestions and an editable region. Keep the selected bulleted list above a masked field. |
+| `#mask-number-far-all`, `#mask-combo-far-all`, `#mask-rich-far-all` | A selection crosses 130 rows. Exclude the literal and mask from a field midway through the selection, far below the visible area. |
+| `#password`, `#passwordblur`, `#offblur` | No selection or masking characters, even after focus leaves the field or the field scrolls out of view. |
+| `#selectall`, `#reverseall`, `#shortall`, `#richall`, `#offscreen` | The selection crosses a password field. Chrome and Firefox omit the selection. Safari returns both ordinary paragraphs without the protected value or mask. |
+| `#list`, `#dots`, `#adjacent` | Keep genuine bullets. Firefox can map the start of the adjacent line to the preceding secure field. AppShots then keeps the line as visible text and omits the selection. |
+
+In Chrome and Firefox the baseline included one mask character per
+password character in 14 of 16 protected cases. The updated build did
+so in zero. Neither build included the literal test password.
+[Chromium](https://github.com/chromium/chromium/blob/main/ui/accessibility/platform/browser_accessibility_cocoa.mm#L2672-L2695)
+and [Firefox](https://github.com/mozilla-firefox/firefox/blob/main/accessible/mac/MOXTextMarkerDelegate.mm#L265-L282)
+can order two text markers. Compare the ends of a selection against
+each protected field before requesting the selected string. Numeric
+character offsets can be local to separate controls.
+
+Ordinary inputs styled with
+[`-webkit-text-security`](https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Properties/-webkit-text-security)
+can still expose their value. Across 17 masked inputs and selection
+patterns per browser, the baseline included the literal or its mask in
+48 of 51 cases. In 26 it included the complete literal value, 13 each
+in Safari and Chrome. The updated build included neither in any of the
+51 cases, on the first capture or the repeat.
+
+For ordinary web text controls, check the first character of the
+[attributed string](https://developer.apple.com/documentation/applicationservices/kaxattributedstringforrangeparameterizedattribute)
+before reading the value. If it looks masked, inspect up to 32 UTF-16
+units to distinguish a list from repeated bullets, circles or squares.
+Safari also exposed the literal through the plain range API.
+
+A [number field can appear as a stepper](https://github.com/chromium/chromium/blob/main/ui/accessibility/platform/ax_platform_node_cocoa.mm#L979-L980).
+Firefox exposed its rendered characters only through attributed text
+markers. Its text-field search missed steppers and some editable regions.
+Checking only visible fields left the mask in all three long selections
+in Firefox and the long rich-text selection in Safari. All four now
+omit it. AppShots asks [Firefox for each symbol's owner](https://github.com/mozilla-firefox/firefox/blob/main/accessible/mac/MOXTextMarkerDelegate.mm#L436-L477)
+using the position immediately after that character. It also checks
+Safari's positions. WebKit counted one fewer character than appeared
+in the long rich-text selection. AppShots discards the selection when
+the positions disagree or more than 32 symbols need checking.
+
+These checks depend on the browser reporting the rendered characters. A custom
+control can still expose sensitive text, and a genuine run of mask
+characters can hide a field. Keep the preview on for sensitive windows.
+
+All three browsers could expose distant text in the narrow control.
+Chrome and Firefox reported the full buffer as visible. WebKit returned
+an unavailable range. A short excerpt around the active selection kept
+both neighboring words. For a short WebKit field the glyphs can fit even
+if the border extends one point past the parent. Check that the glyphs
+fit both the control and the visible area.
+
+Use the [local scorer](.agents/skills/appshots-compat-research/scripts/browser-case)
+for any of the three pages. It checks the Markdown and prints only pass
+or fail for each property. It expects the file URL of the fixture in
+this checkout. For a local copy, supply its path with `--page`. It
+compares the full path and any reported fragment without opening a URL
+from captured text. Check the PNG separately. Repeat after browser or
+macOS changes to field roles, marker ordering or focus.
+
+```sh
+score=.agents/skills/appshots-compat-research/scripts/browser-case
+"$score" firefox forms narrow-blur "$markdown"
+"$score" chrome viewport rich-scroll "$other_markdown"
+"$score" safari selection shadowclosed "$after_double_click"
+```
+
+### Native applications and editors
+
+The same run used the [editor fixture](.agents/skills/appshots-compat-research/references/editors.md)
+with two 820 × 515 TextEdit windows. Both saved and unsaved selections
+preserved Unicode, leading spaces, a blank line and a tab. The disk still
+contained the saved version. Scrolling each window to the bottom exchanged
+the nearby marker for the distant one. In four of six pre-fix snapshots an
+untitled 53 × 48 badge would have won the pixel fallback. The updated
+fallback chose the document in all six repeats.
+
+Script Editor 2.11 passed the same saved, unsaved and scrolled cases in
+two comment-only documents. The earlier capture missed the document in
+all four selection cases. The new captures preserved the selected lines
+and the nearby marker from the active window. After scrolling, the PNG
+and context both showed the distant marker. Undo restored both original
+buffers and the files on disk stayed unchanged.
+
+**Multiple selections.** In both editors,
+[AXSelectedTextRanges](https://developer.apple.com/documentation/applicationservices/kaxselectedtextrangesattribute)
+exposed disjoint ranges while the singular attributes returned only the
+first. Test a single selection, two runs separated by a blank line,
+whitespace plus an indented line with an emoji, three runs including a
+distant fragment, an initial caret plus a selection, and empty carets.
+Across the two TextEdit windows the earlier result was exact in 4 of 12
+cases. Both editors passed all 12 cases twice after the change. Only the
+selected fragment from the distant line appeared, with no text from the
+other document. Check the separate numbered blocks and repeat after
+changing a range mid-read to verify that the set is discarded.
+
+An AppKit test editor also withheld individual attributes and reported
+whole-buffer, empty or invalid viewports. The same ten cases included
+nine nonempty selections and eight usable viewports, including one with a
+caret. Exact selection improved from 6/9 to 9/9 and nearby text from 3/8 to 8/8.
+Unrelated document prefixes fell from five to zero. AppShots uses
+[range-based Accessibility requests](https://developer.apple.com/documentation/applicationservices/carbon_accessibility/parameterized_attributes)
+and rejects a changed range. Separate controls checked protected ancestry,
+wrong geometry, changed title, missing text and a stalled responder.
+
+- **Finder 26.4.** Scroll two 183-file folders to the bottom in list view.
+  The earlier walk reached its limit without any filenames. Visible rows
+  recovered the selected file and its neighbors in both folders. The icon
+  view control also passed. Unfocused outlines labeled “sidebar” were
+  omitted in the tested English UI. Other localizations need checking.
+- **Preview 11.0.** Open two PDFs with different document and page markers.
+  Use [Text Selection](https://support.apple.com/guide/preview/prvw1499/mac)
+  and double-click a word on the last page. In a 180-page file, the PNG
+  and Markdown both showed the page 180 marker and the exact selected
+  word. Returning to page 1 changed the nearby text. Preview can retain
+  an off-screen selection. The window title already identified the page.
+  Restricting extraction to the PDF document reduced visits from 99 to
+  46 on page 180. Select All produced 12,288 bytes of selection text,
+  including the truncation mark. A graphics-only PDF no longer produced
+  an attachment made of viewer labels. A PNG opened separately still
+  exposed its text via Accessibility. Retest when the document container
+  or page [roles](https://developer.apple.com/documentation/appkit/nsaccessibility-c.protocol/accessibilityrole)
+  change. This check used local files with a `.pdf` extension.
+- **Pages and Numbers 14.4.** Launch each with a synthetic
+  [imported document](https://support.apple.com/en-us/105050) and no
+  previous windows. Before the first capture the focused scroll area had
+  empty [contents](https://developer.apple.com/documentation/appkit/nsaccessibilityprotocol/accessibilitycontents%28%29).
+  The old build returned formatting controls and no body markers. A brief
+  request for `AXEnhancedUserInterface` exposed the layout. The flag was
+  restored on both apps and a separate check kept a pre-enabled flag on.
+  This is observed behavior. Repeat on app updates.
+  - In a five-page DOCX, double-click a unique word on page one and then
+    page five. Each appeared in the selection and with its own nearby
+    lines. Pages reported focus on multiple text areas. Using the focused
+    element and the text bounds excluded the preceding page's paragraph.
+    A partially visible text area can still include off-screen text.
+  - In an XLSX with a header and 164 data rows, click A8 and press
+    Command–Down after capturing. The selected cell appeared once at
+    each end. The final view contained data rows 144–164. Neither a
+    separate sheet nor a second workbook's markers appeared.
+- **T3 Code Nightly.** With the sidebar hidden in a full-screen synthetic
+  conversation, the question and both parts of the visible reply appeared
+  once in the Markdown. The image contained the same visible exchange.
+  The [sidebar](https://github.com/pingdotgg/t3code/blob/main/apps/web/src/components/AppSidebarLayout.tsx#L491-L494)
+  exposed a navigation landmark when restored. This check did not test a
+  long, virtualized transcript.
+- **Terminal 2.15 and Ghostty 1.4.0.** Both captured the current diagnostic
+  and final line after 240 earlier lines. Ghostty's [screen cache](https://github.com/ghostty-org/ghostty/blob/v1.4.0/macos/Sources/Ghostty/Surface%20View/SurfaceView_AppKit.swift#L253-L296)
+  can lag by 500 ms. Its [Accessibility implementation](https://github.com/ghostty-org/ghostty/blob/v1.4.0/macos/Sources/Ghostty/Surface%20View/SurfaceView_AppKit.swift#L2366-L2425)
+  reported the whole history as visible and cut off a Unicode tail.
+  The selected range pointed to unrelated lines. Four direct selections
+  matched at the bottom, one page up, the top and the bottom again.
+  The scroll endpoints supply a bounded excerpt. Select text explicitly
+  between them or expect image-only fallback. Retest if Ghostty starts
+  exposing the viewport and UTF-16 offsets.
+- **Zed 1.30.2.** In an isolated profile, the PNG showed the saved,
+  unsaved and scrolled states. The default tree exposed no editor text.
+  [Experimental accessibility](https://github.com/zed-industries/zed/blob/v1.30.2/crates/zed/src/main.rs#L98-L101)
+  added groups and buttons but no live text. The earlier build attached the
+  same 385-byte description for all three states. The updated build keeps
+  just the PNG. Retest when Zed exposes a live editor or text markers.
+- **Coverage limits.** VS Code was absent. Xcode 26.6 requested component
+  downloads before opening the fixture. Keynote 14.4 required accepting
+  license terms. This run left installation and license choices untouched.
 
 ## Diagnose the first failing check
 
@@ -249,7 +792,8 @@ documents named `Example.txt`.
 
 ## Automatic targeting in 0.5.0
 
-The camera menu shows the most recently focused supported desktop app.
+When both permissions are available, the camera menu shows the most
+recently focused supported desktop app.
 Tested on macOS 26.5.2 with T3 Code, Codex, Claude and Antigravity.
 An unrelated source preserved each selection. Launching on the fixture with
 an old saved T3 preference copied locally. Both manual copy actions preserved
@@ -261,6 +805,89 @@ AppKit fixture. Changing windows during preview produced “Chat changed.”
 Quitting during preview produced “Last assistant unavailable” and cleared
 the target. Both left the fixture PNG and Markdown on the clipboard.
 These checks cover routing and draft delivery. The earlier model results above are separate.
+
+**Permission changes.** A test build simulated denied preflight checks
+without changing any macOS grants. With Screen Recording alone and a
+remembered assistant, the earlier preview still offered to paste. It
+copied a PNG and reopened Setup when the paste failed. The new menu
+shows **Copy only** and the preview says **Copy**. The shortcut and
+**Copy Window** both left PNG and TIFF on the clipboard. **Copy Window
+Paths** left one local PNG path. Focus returned to the source in all
+three cases. Cancel kept the previous clipboard. Simulating a missing
+Screen Recording grant opened Setup without copying. After both checks
+passed, the same receiver got one paste with the PNG and Markdown.
+Retest on a fresh macOS account to check the actual system dialogs.
+
+**Fast app switching.** Alternate two disposable receivers. Focus the
+source after 0, 3, 12, 36, 90 or 170 ms, then immediately open the camera
+menu. Verify that the status item is selected before reading its label.
+The menu initially showed the previous receiver in 21 of 180 trials,
+all at 0 or 3 ms. Waking the UI on workspace activation corrected all
+180. In a separate test, trigger the shortcut instead of opening the
+menu and cancel the preview. Both builds named the correct receiver in
+all 60 trials each and left the clipboard unchanged.
+
+### Composer changes and clipboard ownership
+
+On 2026-12-16 the signed test build used two disposable AppKit receivers.
+Each had two same-title windows, a search field and one or two composers
+matching the T3 placeholder. Only the test build substituted their bundle
+IDs. Each field counted paste calls. The receivers had no send action.
+Use the [focus matrix](.agents/skills/appshots-compat-research/references/harnesses.md)
+and repeat these cases after changing activation, discovery or clipboard code.
+
+| Change during review | Result |
+| --- | --- |
+| Add a second composer with the search field focused, or focus the new composer | The earlier build pasted into the first field. The new build skipped the paste. |
+| Give the original composer a protected parent before or after the shortcut | Previously accepted. Now rejected. |
+| Disable the enclosing scroll area but leave the composer enabled | The receiver previously accepted a paste, even with the disabled parent. Now the pair stays on the clipboard. |
+| Withhold a second scroll area's child list while it still has contents | An incomplete search previously selected the first composer. Now AppShots skips activation and paste. |
+| Make the first composer appear during preview after a completed search found none | The earlier search retried and pasted. Now AppShots leaves the source active and asks for a manual paste. |
+| Start with two composers and focus one before capture | One paste reached that composer. With neither focused, discovery reported ambiguity in 9 ms, down from 3,032 ms of retries. |
+| Change the title, switch windows, quit, start a second instance or disable Paste | No paste. The synthetic PNG and Markdown remained readable. |
+| Switch assistants | The original received one paste. The newer choice remained next. |
+| Cancel, or replace the clipboard before approval | No paste or overwrite. Both manual copy actions kept the source active and preserved the next target. |
+
+Hold Shift while approving to separate the clipboard write from the paste.
+Release it after one second for a positive control. In separate runs, replace
+the clipboard, switch apps, change the title, protect the editor or keep
+Shift down past two seconds. Only the control pasted. AppShots carries
+the [pasteboard ownership count](https://developer.apple.com/documentation/appkit/nspasteboard/changecount)
+from the write to the last check. A later process can still race the
+receiving app after the request.
+
+**Delayed Paste.** Switch assistants during preview. A 150 ms limit on
+menu validation left the files for manual paste in two of 11 trials.
+In a longer diagnostic run, the receiver took about one second to enable
+Paste in five of 27 trials. Looking up the menu again did not eliminate
+the delay. AppShots now checks immediately and waits up to 1.15 seconds
+only if the command is disabled. The original receiver then got one
+paste in all 30 trials, including six that took over a second. The
+other receiver stayed selected for the next shortcut.
+
+Repeat with **Edit → Paste** and **Édition → Coller**. Enable the item
+65, 800 or 1,010 ms after activation. Both menus delivered once at
+each delay. At 1,600 ms neither delivered. For the translated command
+the earlier shortcut fallback could report a request even with Paste
+disabled. The native `paste:` identifier was present in T3, Codex and
+Claude. Antigravity exposed the English title with a different identifier.
+Retest other languages and apps that customize the action.
+
+While Paste is disabled, type one character or click inside the same
+composer. Both actions canceled the request, even with unchanged focus
+and clipboard. AppShots compares [Quartz event counts](https://developer.apple.com/documentation/coregraphics/cgeventsource/counterforeventtype%28_%3Aeventtype%3A%29)
+before the request. It does not inspect keystrokes or mouse locations.
+Events directed straight to a process can bypass the session counts,
+so retain the independent checks on focus, clipboard and destination.
+
+For timing, use 24 image-only taps per build with preview off and an
+84 ms chord. Alternate the receivers, starting half the trials in a
+search field. The baseline and the build with the checks above each
+reached the intended composer exactly once in every trial. Median time
+from clipboard write to paste request fell from 53.5 to 19.3 ms. The
+new build checks readiness immediately, then backs off while waiting
+for focus or key release. These local timings exclude attachment
+ingestion and model processing.
 
 ## Add a client
 

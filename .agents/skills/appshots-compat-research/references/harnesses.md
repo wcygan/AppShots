@@ -74,6 +74,15 @@ Repeat with the fixture quitting and check for “Last assistant unavailable”
 and a cleared target. Restore the ordinary signed build and verify discovery.
 This tests the routing guards. Test the actual client's selectors separately.
 
+Give the disposable receiver a standard Paste command with a counter in
+each field and no send action. Start with Paste disabled, then enable it
+one second after activation. Check for exactly one paste in the original
+composer. Repeat with a translated title and the same `paste:` identifier.
+On separate runs, type a character or click inside that same composer
+while Paste is disabled. Neither run should produce a paste, even though
+the clipboard and focused element are unchanged. Keep Paste disabled past
+1.15 seconds in a final run. The files must stay available for manual use.
+
 Repeat after app updates with [appshots-e2e](../../appshots-e2e/SKILL.md).
 Document version, mode, selectors, transport, negative cases and any unverified
 stage in the matrix. Refresh the local version baseline only after receipt passes.
