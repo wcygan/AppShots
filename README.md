@@ -78,9 +78,11 @@ cd AppShots
 sh run.sh
 ```
 
-The script signs and launches `target/AppShots.app`. Follow **Setup & Repair**
-to allow Screen Recording and Accessibility. With only Screen Recording,
-you can copy a window manually. Microphone access is optional.
+The script signs and launches `target/AppShots.app`. In **Setup & Repair**,
+click **Allow…** for Screen Recording, then Accessibility. Turn on AppShots
+in each list. If it’s missing, drag the AppShots card from setup into the
+list in System Settings. The card uses the copy you’re running.
+With only Screen Recording, you can copy a window manually. Microphone access is optional.
 See [signing and upgrades](spec.md#local-upgrades) if you have multiple identities.
 
 ## Before sharing

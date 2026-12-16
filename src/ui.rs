@@ -83,6 +83,18 @@ define_class!(
 
     // SAFETY: The status menu and its delegate live on the main thread.
     unsafe impl NSObjectProtocol for Actions {}
+    // SAFETY: Only the setup window uses this delegate, on the main thread.
+    unsafe impl NSWindowDelegate for Actions {
+        #[unsafe(method(windowWillClose:))]
+        fn setup_will_close(&self, _: &objc2_foundation::NSNotification) {
+            if let Some(setup) = self.ivars().setup.get() {
+                setup.stop_following();
+            }
+            NSApplication::sharedApplication(self.mtm())
+                .setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+        }
+    }
+
     unsafe impl NSMenuDelegate for Actions {
         #[unsafe(method(menuNeedsUpdate:))]
         fn update_menu(&self, _menu: &NSMenu) {
@@ -521,6 +533,10 @@ impl Ui {
     }
 
     pub fn open_setup(&self) {
+        // macOS can place an accessory window in another app's full-screen
+        // Space. Switch before creating the window, then restore on close.
+        NSApplication::sharedApplication(self.actions.mtm())
+            .setActivationPolicy(NSApplicationActivationPolicy::Regular);
         self.actions
             .ivars()
             .setup

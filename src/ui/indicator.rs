@@ -146,9 +146,10 @@ impl Drop for Indicator {
     }
 }
 
-// Quartz uses a top-left origin, AppKit a bottom-left origin. The first
-// screen establishes both origins even when the source is on a second Space.
-fn display(screens: &[NSRect], [x, y, w, h]: [f64; 4]) -> NSRect {
+/// Return the AppKit screen with the largest overlap with a Quartz window.
+/// Pass a nonempty list in NSScreen order. The primary screen establishes
+/// the origin for converting between top-left and bottom-left coordinates.
+pub fn display(screens: &[NSRect], [x, y, w, h]: [f64; 4]) -> NSRect {
     let bottom = screens[0].size.height - y - h;
     let area = |screen: &NSRect| {
         let left = screen.origin.x;

@@ -22,8 +22,11 @@ may ask for Accessibility and Screen Recording once more.
    supported app. Other apps leave that choice alone.
    If a required permission is missing at launch, **Setup & Repair…**
    opens automatically. Click **Allow…** for Screen Recording to capture
-   a window and for Accessibility to read text and paste into a composer. Approve
-   AppShots in macOS. The window checks for changes while visible.
+   a window and for Accessibility to read text and paste into a composer.
+   Turn on AppShots in each macOS permission list. If AppShots is missing,
+   drag the card from setup into the list, then turn on its switch.
+   Setup checks for changes while visible. Dropping the app alone does
+   not count as approval.
    With only Screen Recording granted, the camera menu shows **Copy only**.
    The shortcut copies the image or recording without text and leaves focus
    on the source. The menu checks permissions again each time it opens.
@@ -394,8 +397,20 @@ missing access after relaunch, click **Repair…** beside Screen Recording
 or Accessibility. Confirm the reset, then turn on AppShots in the
 corresponding privacy pane. AppShots rechecks access before resetting
 only the selected permission for `dev.wcygan.AppShots`. It skips the reset
-if access already works. If the old row persists, remove it and add this
-checkout’s `target/AppShots.app` manually.
+if access already works. If the old row persists, remove it and drag the
+AppShots card into the list again.
+
+Opening setup from a full-screen app asks macOS to switch to a regular
+desktop. macOS chooses the desktop. AppShots appears in the Dock while
+setup is open and returns to menu-bar-only mode when you close it.
+While access is missing and System Settings is in front, setup floats
+beside it, overlapping the sidebar on smaller displays. If Settings opens
+on another desktop, setup can appear there too until you switch apps.
+Hover over the card to see the path. Drag anywhere on it to offer the
+running app’s bundle as one file URL. **Show in Finder** selects that same copy if you need the
+**+** button in Settings. Neither action changes the general clipboard.
+Both controls disappear once macOS reports both grants. A bare executable
+has no app bundle to drag and keeps the standard permission buttons.
 
 ### Distribution
 
@@ -537,6 +552,15 @@ should require neither manual unpacking nor a destination-specific plugin.
 4. In a disposable test account, deny each permission independently and
    test an app that exposes no text.
    Verify the fallback, status, and clipboard behavior described above.
+   Open each Settings pane from setup. With two copies on disk, verify the
+   hover path and Finder selection match the running copy. Cancel a drag,
+   then drop the card into the correct list. Check that the switch and
+   macOS approval control the result. Verify the helper disappears after
+   both grants and returns if one is revoked.
+   Launch and reopen setup from a full-screen app. Check that the app stays
+   full screen on its own Space and setup appears on a regular desktop.
+   Open Settings on another desktop and verify the helper is visible there
+   without taking focus. Close setup and check that the Dock icon disappears.
 5. Take consecutive captures. Confirm the second never overwrites files
    referenced by the first and that deleting one leaves the other intact.
 6. Check shortcut persistence, preview cancellation, clipboard changes
