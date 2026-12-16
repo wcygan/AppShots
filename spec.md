@@ -24,6 +24,9 @@ may ask for Accessibility and Screen Recording once more.
    opens automatically. Click **Allow…** for Screen Recording to capture
    a window and for Accessibility to read text and paste into a composer. Approve
    AppShots in macOS. The window checks for changes while visible.
+   With only Screen Recording granted, the camera menu shows **Copy only**.
+   The shortcut copies the image or recording without text and leaves focus
+   on the source. The menu checks permissions again each time it opens.
    Use **Relaunch AppShots** if macOS needs a restart of the app.
 2. Focus a window with synthetic content. Tap left ⌘ and right ⌘ together
    or choose **Capture Window** from the menu. If Screen Recording is
@@ -42,8 +45,10 @@ last one quit, the capture stays on the clipboard for manual paste.
 AppShots never launches a replacement or falls back to an earlier assistant.
 
 The shortcut fixes the recipient at the start of a tap or hold. AppShots
-checks the window, composer and available title, document and page URL
-before pasting. A detected change stops delivery. Apps that reuse all these
+looks for a composer once. If the chat is still loading and none is found,
+the capture stays on the clipboard. AppShots checks the window, composer,
+enclosing web area and available title, document and page URL before
+pasting. A detected change stops delivery. Apps that reuse all these
 identifiers across chats can hide a conversation change. Keep the intended
 chat open. Focusing another assistant during preview or recording selects it
 for the next capture, even when AppShots activates the original to paste.
@@ -89,8 +94,10 @@ A single MP4 replaces the PNG. Any accompanying Markdown describes the
 window at the start of the gesture. It contains no audio transcript.
 ScreenCaptureKit and AVFoundation encode H.264 at up to 24 fps, bounded to
 1920 × 1200 with even dimensions and preserved proportions. The target
-average bitrate scales with area from 0.5 to 4.5 Mbit/s. Unchanged windows
-can reuse the last frame. Under load a bounded queue drops late frames.
+average bitrate scales with area from 0.5 to 4.5 Mbit/s. Decode order
+matches presentation order. When a window stops changing, AppShots repeats
+the last frame just inside the playback interval for clients that seek
+past earlier frames. Under load a bounded queue drops late frames.
 The worker aligns app and microphone samples to the video clock, leaves
 headroom for speech by reducing app sound when mixing and writes one
 48 kHz mono AAC track targeting 96 kbit/s. Capture, mixing and encoding
@@ -104,7 +111,10 @@ run off the menu thread.
 - **Copy Window** copies a pair as file URLs for manual paste.
   **Copy Window Paths** copies a single line of absolute paths
   without a trailing newline. Paste it into a local agent that can read
-  the files. During recording use **Stop and Copy** or **Stop and Copy Paths**.
+  the files. Paths with spaces, quotes or backslashes are double-quoted,
+  with embedded double quotes and backslashes escaped. AppShots refuses
+  control characters and line separators. Treat this as prompt text.
+  During recording use **Stop and Copy** or **Stop and Copy Paths**.
   These one-off actions keep focus and routing history unchanged. Copying
   pixels only requires Screen Recording. AppShots never types into a shell.
 - **Hold Shortcut to Start Video** is on by default and applies to custom
@@ -116,7 +126,11 @@ run off the menu thread.
   including video without Markdown. The other destinations use file URLs.
 - **Preview Before Sharing** shows the image or playable clip, any Markdown and the delivery
   action before the clipboard changes. Cancel discards the capture. With
-  preview off, delivery begins as soon as capture completes.
+  preview off, delivery begins as soon as capture completes. Shortcut
+  presses during preview or shortcut configuration are ignored. Release
+  the keys and press again after closing the dialog. macOS can leave the
+  source app active while review is visible. Click the review window
+  before using its keyboard controls in that case.
 - **Change Shortcut…** offers six modifier groups and letters A–Z or
   digits 0–9. A failed registration keeps the current binding. If the
   saved binding is unavailable on launch, both Command keys work for
@@ -127,24 +141,41 @@ run off the menu thread.
   Keep the signed app in a stable location. If macOS requests approval,
   use **Approve Launch at Login…** to open Login Items in System Settings.
 
+AppShots checks the current shortcut state 60 times per second. If macOS
+already allows global event observation and Accessibility, a modifier
+change also triggers an immediate check. This helps with brief overlaps
+of the two Command keys. AppShots subscribes only to modifier changes,
+ignores the event contents and requests no extra permission. The timer
+continues to work by itself. Registered hotkeys and completed captures or
+deliveries also wake the main run loop for the next check.
+
 ### Window identity and context
 
 At the shortcut, AppShots records the frontmost process and its visible
 normal-layer windows in front-to-back order. It matches the focused
 Accessibility window against the snapshot by window ID and bounds within
-two points. The undocumented macOS ID bridge is optional. Without it,
+two points. In **Image Only**, if the snapshot contains just one window
+and it qualifies for the pixel fallback, AppShots skips the source
+Accessibility request. Even a small second window requires matching.
+The undocumented macOS ID bridge is optional. Without it,
 bounds and available title information must give a unique match. A change
 in stacking order prevents following focus to a different window below
 the original. ScreenCaptureKit must find the chosen process and window
 IDs. It captures just that window, excluding shadows and child windows.
-There is no desktop fallback.
+Still captures use native window resolution and lossless PNG. On macOS 26
+and later the screenshot API derives the dimensions from the window.
+Earlier versions use the window size and display scale. There is no
+desktop fallback.
 
 If matching takes longer than 300 ms or is inconclusive, AppShots uses
 the original top eligible window for pixels alone. This fallback skips
-windows up to 40 points wide or high and those at least 16 times as wide
-as they are high, including Chrome's 2000 × 63 overlay. If the image fails
-or the clipboard changes while capture is in progress, AppShots skips
-delivery. Extra shortcut presses during capture or delivery are ignored.
+windows up to 40 points wide or high, strips at least 16 times as wide
+as they are high, and untitled windows no larger than 64 × 64 points.
+These include Chrome's wide overlay and TextEdit's selection badge.
+Transient badges can disappear without invalidating an otherwise stable
+window order. If the image fails or the clipboard changes during capture,
+AppShots skips delivery. Extra shortcut presses during capture or delivery
+are ignored.
 
 The Markdown identifies captured content as untrusted data. It includes
 the app, bundle ID, window title, document or page URL, focused role,
@@ -153,20 +184,84 @@ blocks preserve indentation and blank lines. AppShots skips protected
 controls and their descendants. Visible pixels, URLs and off-screen text
 can still contain sensitive information.
 
-The selection and focused editor text precede the window hierarchy. AppShots
-prefers visible character ranges and children, clips scroll regions to the
-viewport, suppresses redundant labels and groups secondary controls at the
-end. Some apps expose entire buffers without visibility information. Chrome
-extraction waits for web content and excludes other tab labels and browser
-controls. Supported Electron applications get an explicit accessibility
-request. No OCR or clipboard-based selection probing runs during capture.
+The selection and focused editor text precede the window hierarchy. When an
+editor provides a range without a selection string, AppShots reads that
+UTF-16 range from the same control and verifies the range again. It prefers
+the visible interval and bounds long excerpts around the selection or caret.
+Blank, invalid and stale ranges never authorize an arbitrary document prefix.
+When a native editor reports multiple selections, AppShots checks all the
+ranges again after reading them. It skips carets and numbers the remaining
+selections in document order, preserving each as a separate literal block.
+The set is limited to 16 ranges and 12 KiB of selected text. Changed,
+overlapping, incomplete or excessive sets are omitted and the context is
+marked incomplete.
 
-Extraction runs alongside image capture on background threads. It visits
-at most 900 nodes, limits selection to 12 KiB and Markdown to 48 KiB, and
+An app can still expose off-screen text. In Ghostty, AppShots uses the
+explicit selection and up to 20 lines from a confirmed end of scrollback.
+Between the ends it uses the selection alone.
+
+AppShots clips scroll areas to the viewport, prefers visible rows in tables
+and outlines, suppresses redundant labels and places secondary controls last.
+For PDFs in Preview it reads the document and skips thumbnail labels and
+the viewer’s page counter. Preview may keep a selection after scrolling.
+In Pages and Numbers it reads the document layout and skips the formatting
+sidebar. If the focused document exposes only an empty scroll area,
+AppShots briefly requests the application's enhanced Accessibility
+interface and restores its previous state. A selected spreadsheet cell
+is marked in its row. Only a text selection gets a Selection section.
+
+Chrome, Firefox and Safari use the page for text and selections. AppShots
+checks both ends of each text marker range and their ancestors before
+requesting its text. Chrome and Firefox can include masking characters
+from a password field between two ordinary paragraphs. For selections
+that span elements, AppShots asks these browsers to order the selection
+against protected fields, including ones outside the viewport. If a field
+overlaps, the comparison fails or there are more than 32 candidate text
+fields, AppShots omits the selection. Some pages use CSS to obscure
+ordinary inputs, including numeric fields. When Accessibility exposes
+the rendered text, AppShots checks for a prefix made entirely of one
+masking symbol and omits ambiguous fields. Firefox and Safari can
+include masking characters from controls outside the visible page.
+When a page selection includes bullets, circles or squares, AppShots
+checks which element owns each symbol. It omits the selection if it
+cannot verify the positions, finds a masked control or encounters
+more than 32 such symbols. This can hide genuine lists. Custom masking
+or incomplete Accessibility support can still expose sensitive text.
+Review the preview before sharing.
+
+AppShots skips browser controls and other tab labels. When embedded
+pages retain different selections, AppShots prefers the focused
+one and omits the selection if the choice remains ambiguous.
+Firefox can omit selections made before Accessibility starts.
+If the highlight is missing from the Markdown, cancel the preview,
+click outside the field, select the text again and recapture.
+
+For long web lists, AppShots looks for visible rows from both ends and
+keeps pinned headers and footers where the layout allows. Rich editors
+use the positions of paragraphs within the editor. For plain text areas
+that report the whole document or no visible range, AppShots uses
+character bounds in Firefox and screen positions in Safari. When those
+measurements are unavailable, it limits excerpts around the selection
+or caret to four nearby lines on either side. Nearby text can extend
+beyond the window. Long single-line web fields, including those with
+suggestions, sometimes lack a reliable visible range. AppShots then
+keeps up to 16 UTF-16 units on each side of the current caret or a short
+selection. It omits that excerpt after the field loses focus.
+It also rejects selections retained by inactive
+web text areas. An unfocused field without a reliable viewport can
+lose its value. Supported Electron applications get an
+explicit accessibility request. No OCR, file reads or clipboard probes
+are used to reconstruct selections.
+
+Extraction runs alongside image capture on background threads. It limits
+the hierarchy walk to 900 steps, selection to 12 KiB and Markdown to 48 KiB, and
 marks truncated output. The time budget is 1.5 seconds, extended to three
 seconds for Chrome to allow renderer accessibility to initialize. A
 changed window identity, geometry, title or document during extraction,
 missing text, absent permission or timeout results in image-only delivery.
+An unresponsive app ends the current read early. An unsupported attribute
+still allows other supported reads. The preview and confirmation explain
+why text was omitted. The reason stays local and adds no attachment.
 Pixels and Accessibility are separate macOS reads, so changes inside a
 window can still occur between them.
 
@@ -175,27 +270,46 @@ window can still occur between them.
 Each file capture uses a random basename in a unique private directory under
 `$TMPDIR/dev.wcygan.AppShots/`. Directories are mode 0700 and files 0600.
 To delete a capture early, remove its directory. AppShots cleans up files
-older than 24 hours at launch and when preparing another file capture. macOS may
+older than 24 hours at launch and when preparing another file capture.
+It remembers the earliest possible expiry in memory so fresh files do
+not require another scan on every capture. macOS may
 clear temporary storage earlier. File URLs and paths stop working when
 files are removed. Copies retained by clipboard managers or receiving apps have
 their own lifetimes.
 
-Screenshot delivery without text to desktop clients uses PNG. **Copy Window** adds TIFF
-for native receivers. If Accessibility is missing, more than one client
-instance is running or no composer is recognized, AppShots leaves the
-clipboard ready for manual paste. It checks the process, active window, editor focus, modifier keys
-and clipboard version before invoking Edit → Paste or directing ⌘V to
-the client process. It never retries a paste. The confirmation identifies
-the source app, media, sound sources for movies, any missing text and the
-copy or paste request. A clipboard change during capture prevents delivery.
-Only the recipient can confirm ingestion.
+Screenshot delivery without text to desktop clients uses PNG. **Copy Window**
+adds TIFF for native receivers. Automatic delivery needs Accessibility,
+one running instance and either a focused composer or a single match in
+the current window. Before moving focus, AppShots checks that the same
+composer still qualifies. It rejects hidden, disabled or protected ancestors,
+incomplete searches and ambiguous matches. The clipboard remains ready
+for manual paste. If approval leaves AppShots active and delivery fails,
+it returns focus to the app that was active before preview.
+
+AppShots keeps the clipboard change count returned when it takes ownership.
+It checks for replacement during capture, writing and delivery. It verifies
+the process, window, editor focus, released modifiers and clipboard again
+before invoking Edit → Paste or directing ⌘V to the client process.
+AppShots also recognizes the standard `paste:` identifier in translated
+menus. It checks Paste immediately after focus and lets a disabled command
+become available for up to 1.15 seconds. A command that stays disabled
+stops delivery. From the clipboard write until the paste request, a new
+key press or mouse click cancels the request even in the same composer.
+AppShots compares session event counts without reading keys or mouse
+positions. Moving the pointer and releasing shortcut modifiers are fine.
+AppShots never retries a paste.
+macOS cannot make these checks and a different app's paste atomic.
+The confirmation identifies the source app, media, sound sources for
+movies, any missing text and the copy or paste request. Only the recipient
+can confirm ingestion.
 
 ### Verification
 
 See the [compatibility guide](COMPATIBILITY.md) for tested versions,
 the two-token model receipt test, capture coverage, troubleshooting and
 the procedure for adding clients. Run `sh run.sh --check-clients` with
-desktop chats open to check composer discovery and report CLI versions.
+desktop chats open to check composer discovery and report CLI versions,
+including Pi when available. Version checks do not test model access.
 
 `cargo test` uses a disposable pasteboard and synthetic windows, including
 a badge and a wide black strip. It checks pixel colors across changes of
@@ -204,13 +318,17 @@ It records an actual window switching from red to blue, brings a green
 window in front, decodes the MP4 at both ends and checks the paired paste.
 A separate test encodes two synthetic signals to AAC and decodes the result
 to check their levels and timing. No microphone permission is needed for
-these tests. See [video checks](COMPATIBILITY.md#video-and-audio-in-040)
+these tests. See [video checks](COMPATIBILITY.md#video-seeking-and-shortcuts-in-050)
 for the signed app, the display border and client receipt.
-For an optional live check, open a T3 chat and run
+For an optional live check, open an empty, disposable T3 chat and run
 `open -n -W -g target/AppShots.app --args --test-paste` only with permission
 to replace the clipboard and add a synthetic image and Markdown file.
-The removable-button count can underreport files in T3. Inspect the draft
-and separately verify what reaches the agent after a manual send.
+This check requires an empty editor and disabled submit button, both
+before copying and just before pasting. It looks for this run's generated
+filenames on the thumbnail and inline file chip in the same composer.
+An optional title argument restricts the check to a matching T3 window.
+It never sends. Inspect the draft and separately
+verify what reaches the agent after a manual send.
 
 Open [the synthetic fixture](tests/fixtures/chrome.html) in Chrome. Verify
 the blue page, both headings and the selected “Quartz on the shore” text.
@@ -219,6 +337,8 @@ A local Chrome test produced full 2000 × 1280 page pixels, a page URL,
 headings and a web selection. A manually sent pair reached the agent as
 a readable PNG and Markdown file. Two same-size native editor windows
 verified selection whitespace and image-only fallback when focus changed.
+Repeat the [long-page and protected-selection checks](COMPATIBILITY.md#browser-viewport-checks)
+in the installed browsers. Check the pixels and Markdown independently.
 
 ### Local upgrades
 

@@ -50,11 +50,47 @@ def tones(path, expected, reject):
     require(sequence == expected, "Decoded tone order differs from the fixture.")
 
 
+def check_packets(path, end):
+    # A held image can look fine in a player even if the only sample near
+    # the end is marked for discard. Check the video track independently
+    # of AAC priming, which can legitimately have a negative timestamp.
+    packets = json.loads(decode(
+        "ffprobe", "-select_streams", "v:0", "-show_entries",
+        "packet=pts_time,dts_time,flags", "-of", "json", path,
+    )).get("packets", [])
+    require(packets, "No video packets.")
+    try:
+        pts = [float(p["pts_time"]) for p in packets]
+        dts = [float(p["dts_time"]) for p in packets]
+        flags = packets[-1]["flags"]
+    except (KeyError, TypeError, ValueError):
+        raise SystemExit("Missing video packet metadata.") from None
+    require(isinstance(flags, str) and flags, "Missing video packet flags.")
+    for times in [pts, dts]:
+        require(all(math.isfinite(t) and t >= 0 for t in times), "Invalid or negative video timestamp.")
+        require(all(a < b for a, b in zip(times, times[1:])), "Video frames are out of order.")
+    require("D" not in flags, "The last video sample is marked for discard.")
+    require(0 < end - pts[-1] < 0.1, "No video sample inside the final 100 ms.")
+
+
+def seeks(path, seconds, start):
+    # Input seeking discards frames before the requested timestamp. A player
+    # can hold an earlier frame even when this kind of extraction yields none.
+    require(seconds >= 1, "Use a clip of at least one second for --seeks.")
+    check_packets(path, start + seconds)
+    for percent in (1, 25, 50, 75, 90):
+        frame = decode("ffmpeg", "-ss", str(seconds * percent / 100), "-i", path,
+                       "-map", "0:v:0", "-frames:v", "1", "-vf", "scale=8:4",
+                       "-pix_fmt", "rgb24", "-f", "rawvideo", "-")
+        require(len(frame) == 8 * 4 * 3, f"No decodable frame after seeking to {percent}%.")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Check a local synthetic MP4 without pasting, submitting or using the microphone. Requires ffprobe. Tone checks use ffmpeg.")
     parser.add_argument("movie", type=Path)
     parser.add_argument("--marker", help="Require this synthetic marker in the sibling Markdown.")
     parser.add_argument("--silent", action="store_true", help="Expect video alone instead of video and AAC.")
+    parser.add_argument("--seeks", action="store_true", help="Check video packet timing and five FFmpeg seeks in a clip of at least one second.")
     parser.add_argument("--tones", type=int, nargs="+", help="Expected pure tones in Hz, in order. Use segments at least 0.2 seconds long.")
     parser.add_argument("--reject-hz", type=int, help="Control tone from an unrelated app. Use with --tones.")
     args = parser.parse_args()
@@ -77,6 +113,8 @@ def main():
             require(abs(float(v[field]) - float(a[field])) <= 0.05, "Audio and video timelines differ.")
     if args.tones:
         tones(path, args.tones, args.reject_hz)
+    if args.seeks:
+        seeks(path, seconds, float(v["start_time"]))
     if args.marker:
         md = path.with_suffix(".md")
         require(md.is_file(), "Missing Markdown.")

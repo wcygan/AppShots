@@ -3,7 +3,16 @@
 use objc2_core_foundation::{
     CFArray, CFBoolean, CFDictionary, CFGetTypeID, CFRange, CFRetained, CFString, CFType, CFURL,
 };
-use std::ptr::{self, NonNull};
+use std::{
+    cell::Cell,
+    ptr::{self, NonNull},
+    rc::Rc,
+    time::Instant,
+};
+
+mod marker;
+mod text;
+pub(crate) use text::TextView;
 
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
@@ -11,7 +20,17 @@ unsafe extern "C" {
     fn AXIsProcessTrustedWithOptions(options: *const CFDictionary) -> u8;
     fn AXUIElementCreateApplication(pid: i32) -> *mut CFType;
     fn AXUIElementGetTypeID() -> usize;
+    fn AXUIElementCopyElementAtPosition(
+        application: &CFType,
+        x: f32,
+        y: f32,
+        out: *mut *mut CFType,
+    ) -> i32;
     fn AXValueGetTypeID() -> usize;
+    fn AXTextMarkerRangeGetTypeID() -> usize;
+    fn AXTextMarkerRangeCopyStartMarker(range: &CFType) -> *mut CFType;
+    fn AXTextMarkerRangeCopyEndMarker(range: &CFType) -> *mut CFType;
+    fn AXValueCreate(kind: u32, value: *const std::ffi::c_void) -> *mut CFType;
     fn AXValueGetValue(value: &CFType, kind: u32, out: *mut std::ffi::c_void) -> u8;
     fn AXUIElementCopyMultipleAttributeValues(
         element: &CFType,
@@ -48,35 +67,170 @@ pub fn trusted(prompt: bool) -> bool {
     }
 }
 
-#[derive(PartialEq)]
-pub struct Element(CFRetained<CFType>);
+// Share a stop signal within one capture or one delivery. A missing
+// response must not make an incomplete search look unambiguous.
+#[derive(Clone, Default)]
+struct Requests(Rc<Cell<bool>>);
+
+impl Requests {
+    fn stopped(&self) -> bool {
+        self.0.get()
+    }
+
+    fn run(&self, call: impl FnOnce() -> i32) -> bool {
+        if self.stopped() {
+            return false;
+        }
+        let status = call();
+        // kAXErrorCannotComplete indicates a communication failure. An
+        // unsupported or missing attribute is ordinary and allows fallback.
+        if status == -25204 {
+            self.0.set(true);
+        }
+        status == 0
+    }
+}
+
+#[test]
+fn communication_failure_only_stops_the_current_request() {
+    let capture = Requests::default();
+    let descendant = capture.clone();
+    assert!(!descendant.run(|| -25205)); // kAXErrorAttributeUnsupported
+    assert!(capture.run(|| 0));
+    assert!(!descendant.run(|| -25204)); // kAXErrorCannotComplete
+    assert!(!capture.run(|| panic!("must not send more AX messages")));
+    assert!(Requests::default().run(|| 0));
+}
+
+#[derive(Clone)]
+pub struct Element(CFRetained<CFType>, Requests);
+
+impl PartialEq for Element {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+
+pub(crate) fn text_input(role: &str) -> bool {
+    matches!(role, "AXTextField" | "AXTextArea" | "AXComboBox")
+}
+
+pub(crate) const WEB_MASKS: [char; 3] = ['•', '◦', '■'];
+
+// Web number inputs can expose a plain AXValue and a masked attributed
+// string. Native incrementors need not support text editing at all.
+pub(crate) fn web_text_control(role: &str) -> bool {
+    text_input(role) || role == "AXIncrementor"
+}
+
+#[test]
+fn web_numeric_fields_get_mask_checks_without_assuming_a_native_editor() {
+    for role in ["AXTextField", "AXTextArea", "AXComboBox", "AXIncrementor"] {
+        assert!(web_text_control(role));
+    }
+    assert!(!text_input("AXIncrementor"));
+    assert!(!web_text_control("AXStaticText"));
+}
+
+pub(crate) fn secure(role: &str, subrole: Option<&str>, protected: Option<bool>) -> bool {
+    protected == Some(true)
+        || matches!(role, "AXSecureTextField" | "AXPasswordField")
+        || matches!(subrole, Some("AXSecureTextField" | "AXPasswordField"))
+}
+
+/// Direct focus and marker lookups bypass normal traversal. Check all
+/// ancestors for protection before asking the element for text.
+pub struct ControlPath {
+    pub role: String,
+    pub page: Option<Element>,
+    pub(crate) text_control: Option<Element>,
+    /// Disabled content can still be readable, but must not receive a paste.
+    pub disabled: bool,
+}
 
 impl Element {
+    pub fn path_to(&self, ancestor: &Element, deadline: Instant) -> Option<ControlPath> {
+        let keys = CFArray::from_retained_objects(
+            &[
+                "AXRole",
+                "AXSubrole",
+                "AXProtectedContent",
+                "AXHidden",
+                "AXParent",
+                "AXEnabled",
+            ]
+            .map(CFString::from_str),
+        );
+        let mut current = self.clone();
+        let mut focus = None;
+        let mut page = None;
+        let mut text_control = None;
+        let mut disabled = false;
+        for _ in 0..64 {
+            if &current == ancestor {
+                return Some(ControlPath {
+                    role: focus?,
+                    page,
+                    text_control,
+                    disabled,
+                });
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            let info = current.read(&keys)?;
+            let role = info.text(0)?;
+            if secure(&role, info.text(1).as_deref(), info.flag(2))
+                || info.flag(3) == Some(true)
+                || matches!(role.as_str(), "AXApplication" | "AXWindow")
+            {
+                break;
+            }
+            if role == "AXWebArea" && page.is_none() {
+                page = Some(current.clone());
+            }
+            if web_text_control(&role) && text_control.is_none() {
+                text_control = Some(current.clone());
+            }
+            disabled |= info.flag(5) == Some(false);
+            focus.get_or_insert(role);
+            current = info.element(4)?;
+        }
+        None
+    }
+
     pub fn application(pid: i32) -> Option<Self> {
         // SAFETY: Create returns a +1 AXUIElement, a CFType. Only bound
         // messaging time for our own reference to the target process.
         unsafe {
             let app = CFRetained::from_raw(NonNull::new(AXUIElementCreateApplication(pid))?);
             AXUIElementSetMessagingTimeout(&app, 0.2);
-            Some(Self(app))
+            Some(Self(app, Requests::default()))
         }
     }
 
-    fn from_value(value: CFRetained<CFType>) -> Option<Self> {
+    pub fn unresponsive(&self) -> bool {
+        self.1.stopped()
+    }
+
+    fn from_value(value: CFRetained<CFType>, requests: &Requests) -> Option<Self> {
         // SAFETY: The constant type ID distinguishes AX elements from other CF values.
         if CFGetTypeID(Some(&value)) != unsafe { AXUIElementGetTypeID() } {
             return None;
         }
         // SAFETY: Timeout is per AX reference, not inherited from the app.
         unsafe { AXUIElementSetMessagingTimeout(&value, 0.2) };
-        Some(Self(value))
+        Some(Self(value, requests.clone()))
     }
 
     fn attribute(&self, name: &str) -> Option<CFRetained<CFType>> {
         let mut out = ptr::null_mut();
         // SAFETY: self is an AXUIElement, and on success Copy transfers +1 ownership.
         unsafe {
-            if AXUIElementCopyAttributeValue(&self.0, &CFString::from_str(name), &mut out) != 0 {
+            if !self
+                .1
+                .run(|| AXUIElementCopyAttributeValue(&self.0, &CFString::from_str(name), &mut out))
+            {
                 return None;
             }
             Some(CFRetained::from_raw(NonNull::new(out)?))
@@ -84,7 +238,24 @@ impl Element {
     }
 
     pub fn element(&self, name: &str) -> Option<Self> {
-        Self::from_value(self.attribute(name)?)
+        Self::from_value(self.attribute(name)?, &self.1)
+    }
+
+    /// Confirm that the original app exposes this exact node at a screen
+    /// point. Do not follow the hit into another window or read its value.
+    pub(crate) fn hits(&self, node: &Self, [x, y]: [f32; 2]) -> bool {
+        let mut out = ptr::null_mut();
+        // SAFETY: self is the source AX application. A successful Copy
+        // lends no references to the caller and returns one owned object.
+        unsafe {
+            if !self
+                .1
+                .run(|| AXUIElementCopyElementAtPosition(&self.0, x, y, &mut out))
+            {
+                return false;
+            }
+            NonNull::new(out).is_some_and(|hit| CFRetained::from_raw(hit) == node.0)
+        }
     }
 
     /// macOS has no public AX attribute guaranteed to contain a CGWindowID.
@@ -97,7 +268,7 @@ impl Element {
         // The bridge takes an AXUIElementRef and writes one CGWindowID.
         unsafe {
             let symbol = libc::dlsym(libc::RTLD_DEFAULT, c"_AXUIElementGetWindow".as_ptr());
-            if symbol.is_null() {
+            if symbol.is_null() || self.unresponsive() {
                 return None;
             }
             let get_window: GetWindow = std::mem::transmute(symbol);
@@ -125,10 +296,16 @@ impl Element {
         // SAFETY: With options zero each entry is a CF object, including
         // error placeholders. Copy transfers an owned array on success.
         unsafe {
-            if AXUIElementCopyMultipleAttributeValues(&self.0, keys, 0, &mut out) != 0 {
+            if !self
+                .1
+                .run(|| AXUIElementCopyMultipleAttributeValues(&self.0, keys, 0, &mut out))
+            {
                 return None;
             }
-            Some(Attributes(CFRetained::from_raw(NonNull::new(out)?)))
+            Some(Attributes(
+                CFRetained::from_raw(NonNull::new(out)?),
+                self.1.clone(),
+            ))
         }
     }
 
@@ -137,16 +314,33 @@ impl Element {
     }
 
     pub fn enable(&self, name: &str) -> bool {
-        // SAFETY: Both AXFocused and Electron's AXManualAccessibility take CFBoolean.
-        unsafe {
-            AXUIElementSetAttributeValue(&self.0, &CFString::from_str(name), CFBoolean::new(true))
-                == 0
+        self.set_flag(name, true)
+    }
+
+    fn set_flag(&self, name: &str, value: bool) -> bool {
+        // SAFETY: The settable AX flags used here take a CFBoolean.
+        self.1.run(|| unsafe {
+            AXUIElementSetAttributeValue(&self.0, &CFString::from_str(name), CFBoolean::new(value))
+        })
+    }
+
+    /// Pages and Numbers 14.4 keep the accessible document layout after
+    /// restoring the app's flag. Both can report "not implemented" even
+    /// when they changed it. Never turn off a previously enabled flag.
+    pub(crate) fn request_layout(&self) {
+        const KEY: &str = "AXEnhancedUserInterface";
+        if self.flag(KEY) == Some(false) {
+            self.enable(KEY);
+            // Even if the request timed out, attempt restoration on the
+            // very same AX application. Leave the capture cancelled.
+            Self(self.0.clone(), Requests::default()).set_flag(KEY, false);
         }
     }
 
     pub fn press(&self) -> bool {
         // SAFETY: AXPress takes a live AX element and the action name.
-        unsafe { AXUIElementPerformAction(&self.0, &CFString::from_str("AXPress")) == 0 }
+        self.1
+            .run(|| unsafe { AXUIElementPerformAction(&self.0, &CFString::from_str("AXPress")) })
     }
 
     fn array(&self, name: &str) -> Vec<CFRetained<CFType>> {
@@ -161,38 +355,48 @@ impl Element {
         unsafe { array.cast_unchecked::<CFType>() }.to_vec()
     }
 
-    pub fn children(&self) -> impl Iterator<Item = Self> {
-        self.array("AXChildren")
-            .into_iter()
-            .filter_map(Self::from_value)
+    pub fn children(&self) -> impl Iterator<Item = Self> + use<> {
+        self.child_entries().into_iter().flatten().flatten()
     }
 
-    pub(crate) fn selected_text(&self) -> Option<String> {
+    /// Keep missing arrays and malformed entries distinct from empty arrays
+    /// when verifying uniqueness or the absence of draft attachments.
+    pub fn child_entries(&self) -> Option<impl ExactSizeIterator<Item = Option<Self>> + use<>> {
+        let items = self.elements("AXChildren")?;
+        Some((0..items.len()).map(move |i| items.get(i)))
+    }
+
+    pub(crate) fn elements(&self, key: &str) -> Option<Children> {
+        Children::from_value(self.attribute(key)?, &self.1)
+    }
+
+    pub(crate) fn selected_text(&self, deadline: Instant) -> Option<String> {
         if let Some(text) = self.attribute("AXSelectedText")
             && let Some(value) = text.downcast_ref::<CFString>()
             && value.length() > 0
         {
             return Some(prefix(value));
         }
-        // Chromium exposes ordinary page selections as opaque text markers.
-        // Pass them back to the very same element, never between windows.
-        let range = self.attribute("AXSelectedTextMarkerRange")?;
+        self.marker_selection(deadline, false)
+    }
+
+    fn parameterized(&self, name: &str, parameter: &CFType) -> Option<CFRetained<CFType>> {
         let mut out = ptr::null_mut();
         // SAFETY: the AX parameter remains retained for the synchronous call.
         // Copy returns an owned CF object, checked before interpreting it.
-        let text = unsafe {
-            if AXUIElementCopyParameterizedAttributeValue(
-                &self.0,
-                &CFString::from_str("AXStringForTextMarkerRange"),
-                &range,
-                &mut out,
-            ) != 0
-            {
+        unsafe {
+            if !self.1.run(|| {
+                AXUIElementCopyParameterizedAttributeValue(
+                    &self.0,
+                    &CFString::from_str(name),
+                    parameter,
+                    &mut out,
+                )
+            }) {
                 return None;
             }
-            CFRetained::from_raw(NonNull::new(out)?)
-        };
-        Some(prefix(text.downcast_ref::<CFString>()?))
+            Some(CFRetained::from_raw(NonNull::new(out)?))
+        }
     }
 
     pub fn string(&self, name: &str) -> Option<String> {
@@ -239,7 +443,7 @@ fn substring(value: &CFString, start: isize, n: isize) -> String {
     String::from_utf16_lossy(&units)
 }
 
-pub(crate) struct Attributes(CFRetained<CFArray<CFType>>);
+pub(crate) struct Attributes(CFRetained<CFArray<CFType>>, Requests);
 
 impl Attributes {
     pub fn frame(&self, position: usize, size: usize) -> Option<[f64; 4]> {
@@ -247,48 +451,48 @@ impl Attributes {
         let [w, h] = pair(&*self.0.get(size)?, 2)?;
         Some([x, y, w, h])
     }
-    /// Native text views report the visible portion in UTF-16 code units.
-    pub fn visible_text(&self, value: usize, range: usize) -> Option<String> {
-        let raw = self.0.get(value)?;
-        let text = raw.downcast_ref::<CFString>()?;
-        let r = self.0.get(range)?;
-        let mut span = CFRange::new(0, 0);
-        // SAFETY: AXValue type 4 is a CFRange. The output pointer is
-        // correctly aligned and the actual value kind is checked by AX.
-        unsafe {
-            if CFGetTypeID(Some(&r)) != AXValueGetTypeID()
-                || AXValueGetValue(&r, 4, std::ptr::from_mut(&mut span).cast()) == 0
-            {
-                return None;
-            }
-        }
-        if span.location < 0
-            || span.length <= 0
-            || span.location.checked_add(span.length)? > text.length()
-        {
-            return None;
-        }
-        Some(substring(text, span.location, span.length.min(8193)))
-    }
 
     pub fn text(&self, i: usize) -> Option<String> {
         Some(prefix(self.0.get(i)?.downcast_ref::<CFString>()?))
     }
+    pub fn has_text(&self, i: usize) -> bool {
+        self.0.get(i).is_some_and(|value| {
+            value
+                .downcast_ref::<CFString>()
+                .is_some_and(|s| s.length() > 0)
+        })
+    }
     pub fn flag(&self, i: usize) -> Option<bool> {
         Some(self.0.get(i)?.downcast_ref::<CFBoolean>()?.as_bool())
     }
-    pub fn children(&self, i: usize, limit: usize) -> Vec<Element> {
-        let Some(value) = self.0.get(i) else {
-            return vec![];
-        };
-        let Some(array) = value.downcast_ref::<CFArray>() else {
-            return vec![];
-        };
-        // SAFETY: The children attribute is a CF array of AX elements.
-        unsafe { array.cast_unchecked::<CFType>() }
-            .iter()
-            .take(limit)
-            .filter_map(Element::from_value)
-            .collect()
+    pub fn element(&self, i: usize) -> Option<Element> {
+        Element::from_value(self.0.get(i)?, &self.1)
+    }
+    pub fn children(&self, i: usize) -> Option<Children> {
+        Children::from_value(self.0.get(i)?, &self.1)
+    }
+}
+
+/// Keep the provider's array alive without materializing every descendant
+/// of a long web page as an AX reference.
+pub(crate) struct Children(CFRetained<CFArray<CFType>>, Requests);
+
+impl Children {
+    fn from_value(value: CFRetained<CFType>, requests: &Requests) -> Option<Self> {
+        let array = value.downcast::<CFArray>().ok()?;
+        // SAFETY: AX child arrays contain CF objects. Check the concrete
+        // type of each child when accessed, even for a sparse lookup.
+        Some(Self(
+            unsafe { CFRetained::cast_unchecked(array) },
+            requests.clone(),
+        ))
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn get(&self, index: usize) -> Option<Element> {
+        Element::from_value(self.0.get(index)?, &self.1)
     }
 }

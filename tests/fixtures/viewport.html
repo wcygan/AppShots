@@ -1,0 +1,173 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>AppShots Viewport Fixture</title>
+<style>
+  body { background: #185a89; color: white; font: 20px system-ui; margin: 24px; }
+  section { background: #133886; padding: 12px; }
+  textarea { display: block; width: 90%; height: 260px; font: 18px/24px monospace; }
+  input { font: 20px monospace; }
+</style>
+<main>
+  <section>
+    <h1>Indigo Lighthouse</h1>
+    <div id="page">
+      <p>Center paragraph</p>
+      <h2>Weather readings</h2>
+      <p id="selection">Quartz on the shore</p>
+      <p>Important footer</p>
+    </div>
+    <label>Protected <input type="password" value="NeverCopy774"></label>
+    <span hidden>Hidden sentinel</span>
+  </section>
+</main>
+<script>
+  const main = document.querySelector("main");
+  const panel = document.querySelector("section");
+  const page = document.getElementById("page");
+  const mode = location.hash.slice(1);
+  function highlight(doc) {
+    const range = doc.createRange();
+    range.selectNodeContents(doc.getElementById("selection"));
+    const selection = doc.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+  let select;
+  if (mode === "editor") {
+    const area = document.createElement("textarea");
+    area.setAttribute("aria-label", "Diagnostic");
+    area.spellcheck = false;
+    page.replaceWith(area);
+    const before = "FAR-OFF-SENTINEL\n" + "Unrelated entry 🧩\n".repeat(1700) + "Center paragraph\n";
+    const selected = "  Quartz on the shore\n\n\treturn 🦀";
+    area.value = before + selected + "\nImportant footer\n" + "after\n".repeat(160) + "FAR-OFF-SENTINEL";
+    select = () => {
+      area.focus();
+      area.setSelectionRange(before.length, before.length + selected.length);
+      area.scrollTop = 24 * 1697;
+    };
+  } else if (mode === "plain" || mode.startsWith("plain-")) {
+    const area = document.createElement("textarea");
+    area.setAttribute("aria-label", "Readings");
+    area.spellcheck = false;
+    area.style.cssText = "height: 225px; padding: 5px; font: 19px/25px system-ui; border: none";
+    page.replaceChildren(page.querySelector("h2"), area);
+    const rows = [];
+    const total = mode === "plain-long" ? 720 : 72;
+    if (mode !== "plain-top") {
+      for (let i = 0; i < total; i++) rows.push("FAR-OFF-SENTINEL " + i);
+      for (let i = 0; i < 7; i++) rows.push("Reading " + i);
+    }
+    const center = rows.length;
+    const choice = "Quartz on the shore";
+    rows.push("Center paragraph", choice, "Important footer");
+    if (mode !== "plain-end") {
+      for (let i = 0; i < 7; i++) rows.push("Notice " + i);
+      for (let i = 0; i < total; i++) rows.push("FAR-OFF-SENTINEL " + i);
+    }
+    area.value = rows.join("\n");
+    select = () => {
+      area.focus({ preventScroll: true });
+      const start = area.value.indexOf(choice);
+      area.setSelectionRange(start, mode === "plain-caret" ? start : start + choice.length);
+      area.scrollTop = (center - 3) * 25;
+      if (mode === "plain-blur") {
+        area.blur();
+        window.getSelection().removeAllRanges();
+      }
+    };
+  } else if (mode === "password") {
+    const password = document.querySelector("input");
+    select = () => { password.focus(); password.select(); };
+  } else if (mode === "overflow" || mode === "clipped") {
+    const region = document.createElement("div");
+    region.setAttribute("role", "region");
+    region.setAttribute("aria-label", "Readings");
+    region.style.cssText = "position: relative; height: 25px";
+    page.before(region);
+    region.append(page);
+    page.style.cssText = "position: absolute; top: 32px; width: 100%";
+    if (mode === "clipped") {
+      region.style.cssText += "; height: 280px; overflow: auto";
+      const hidden = document.createElement("div");
+      hidden.textContent = "FAR-OFF-SENTINEL";
+      hidden.style.cssText = "position: absolute; top: -64px";
+      region.prepend(hidden);
+    } else {
+      region.style.marginBottom = "255px";
+    }
+    select = () => highlight(document);
+  } else if (mode === "rich" || mode === "rich-scroll") {
+    page.contentEditable = "true";
+    page.spellcheck = false;
+    page.querySelector("#selection").innerHTML = "Quartz <b>on</b> the <em>shore</em>";
+    if (mode === "rich-scroll") {
+      page.style.cssText = "height: 236px; overflow: auto";
+      for (let i = 0; i < 72; i++) {
+        const line = document.createElement("p");
+        line.textContent = i < 8 ? "Reading " + i : "FAR-OFF-SENTINEL";
+        page.prepend(line);
+      }
+    }
+    select = () => {
+      page.focus({ preventScroll: true });
+      page.scrollTop = page.scrollHeight;
+      highlight(document);
+    };
+  } else if (mode === "frames") {
+    const frame = (content) => {
+      const el = document.createElement("iframe");
+      el.style.cssText = "display: block; background: white; width: 90%; height: 135px";
+      el.srcdoc = "<style>body{font:18px/24px system-ui} p,h2{margin:0}</style>" + content;
+      page.before(el);
+      return el;
+    };
+    const first = frame('<p id="selection">Older choice</p>');
+    const second = frame(page.innerHTML);
+    page.remove();
+    let busy = false;
+    select = () => {
+      if (busy || !second.contentDocument.getElementById("selection")) return;
+      busy = true;
+      for (const el of [first, second]) {
+        el.contentWindow.focus();
+        highlight(el.contentDocument);
+      }
+      busy = false;
+    };
+  } else {
+    const above = mode === "top" ? 0 : mode === "bottom" ? 2300 : 1150;
+    for (let i = 0; i < 2300; i++) {
+      const row = document.createElement("p");
+      row.textContent = Math.abs(i - above) > 40 ? "FAR-OFF-SENTINEL " + i : "Reading " + i;
+      main.insertBefore(row, i < above ? panel : null);
+    }
+    if (mode === "reverse") {
+      main.style.cssText = "display: flex; flex-direction: column-reverse";
+    }
+    if (mode === "nested") {
+      const box = document.createElement("div");
+      box.setAttribute("role", "region");
+      box.setAttribute("aria-label", "Readings");
+      box.style.cssText = "height: 430px; overflow: auto; margin-top: 44px";
+      main.before(box);
+      box.append(main);
+    }
+    if (mode === "sticky" || mode === "nested") {
+      const pinned = (text, edge) => {
+        const line = document.createElement("div");
+        line.textContent = text;
+        line.style.cssText = "background: steelblue; position: sticky; " + edge + ": 0";
+        return line;
+      };
+      main.prepend(pinned("Tidal forecast", "top"));
+      main.append(pinned("Current bulletin", "bottom"));
+    }
+    select = () => {
+      highlight(document);
+      panel.scrollIntoView({ block: "center" });
+    };
+  }
+  window.addEventListener("load", select);
+  window.addEventListener("focus", select);
+</script>

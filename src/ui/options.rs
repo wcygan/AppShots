@@ -4,12 +4,11 @@ use appshots::{
     context::{Media, Shot},
     destination::Destination,
 };
-use objc2::AnyThread;
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::*;
 use objc2_av_foundation::AVPlayer;
 use objc2_av_kit::AVPlayerView;
-use objc2_foundation::{NSData, NSSize, NSString, NSURL, ns_string};
+use objc2_foundation::{NSSize, NSString, NSURL, ns_string};
 use objc2_service_management::{SMAppService, SMAppServiceStatus};
 
 pub fn refresh_login(item: &NSMenuItem) {
@@ -101,10 +100,9 @@ pub fn preview(mtm: MainThreadMarker, shot: &Shot, source: &str, dest: Destinati
             clip.bytes as f64 / 1000.
         ),
     };
-    let kind = if shot.markdown.is_some() {
-        format!("{kind} and Markdown")
-    } else {
-        kind
+    let kind = match &shot.markdown {
+        Ok(_) => format!("{kind} and Markdown"),
+        Err(reason) => format!("{kind} · {}", reason.message()),
     };
     let action = if dest.bundle().is_some() {
         format!("Paste into {}", dest.name())
@@ -117,15 +115,13 @@ pub fn preview(mtm: MainThreadMarker, shot: &Shot, source: &str, dest: Destinati
         "Check for sensitive information before sharing."
     };
     alert.setInformativeText(&NSString::from_str(&format!("{kind} · {hint}")));
-    let text_height = if shot.markdown.is_some() { 180. } else { 0. };
+    let text_height = if shot.markdown.is_ok() { 180. } else { 0. };
     let view = NSView::initWithFrame(NSView::alloc(mtm), rect(0., 0., 490., 264. + text_height));
     let frame = rect(0., text_height + 6., 490., 252.);
     let mut playback = None;
     match &shot.media {
         Media::Still(image) => {
-            let Some(image) =
-                NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(&image.png))
-            else {
+            let Some(image) = image.preview() else {
                 return false;
             };
             let picture = NSImageView::imageViewWithImage(&image, mtm);
@@ -147,7 +143,7 @@ pub fn preview(mtm: MainThreadMarker, shot: &Shot, source: &str, dest: Destinati
             }
         }
     }
-    if let Some(md) = &shot.markdown {
+    if let Ok(md) = &shot.markdown {
         let scroll =
             NSScrollView::initWithFrame(NSScrollView::alloc(mtm), rect(0., 0., 490., text_height));
         scroll.setHasVerticalScroller(true);

@@ -35,7 +35,13 @@ size and repeat in a working native editor such as TextEdit in plain text mode.
    windows even if the selection looks right. Check the distant marker
    with the viewport at the top. Its presence indicates extra exposure.
    Scroll to the bottom separately to check whether visible text follows.
-5. Close only your fixtures, discard only test edits, and remove the private
+5. In a native editor with multiple selections, select the two nonempty
+   lines 3 and 5 separately, excluding the newlines. Keep the indentation.
+   Confirm `AXSelectedTextRanges` reports two ranges. Repeat the score
+   with `--disjoint`, adding `--live` when appropriate. A single block
+   joining the two lines should fail. Also test an empty caret before
+   a selection and a change to the last range during capture.
+6. Close only your fixtures, discard only test edits, and remove the private
    case directory after the test profile has exited.
 
 ## Distinguish source limitations from AppShots regressions

@@ -5,22 +5,41 @@ export MACOSX_DEPLOYMENT_TARGET=14.4
 export CARGO_TARGET_DIR="$PWD/target"
 bundle="$CARGO_TARGET_DIR/AppShots.app"
 
+cli_versions() {
+    for cli in codex claude agy; do
+        if command -v "$cli" >/dev/null 2>&1; then
+            version=$("$cli" --version 2>/dev/null | head -n 1)
+            printf '%s | %s | local paths | version only\n' "$cli" "${version:-unknown}"
+        else
+            printf '%s | - | local paths | not on PATH\n' "$cli"
+        fi
+    done
+    # Pi is optional. Other tools also use this executable name.
+    if command -v pi >/dev/null 2>&1; then
+        PI_OFFLINE=1 pi --version 2>/dev/null | awk '
+            NR == 1 && /^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$/ {
+                print "pi | " $0 " | local paths | version only"
+            }
+        '
+    fi
+}
+
 if [ "${1:-}" = "--check-permissions" ] || [ "${1:-}" = "--check-clients" ]; then
-    # Launch through macOS so the result belongs to AppShots, not the terminal.
+    # Run version probes during Launch Services startup and AX discovery.
+    # Wait for the signed app and preserve deterministic desktop-first output.
     report=$(mktemp)
     trap 'rm -f "$report"' EXIT
-    open -n -g -W --stdout "$report" "$bundle" --args "$1"
+    open -n -g -W --stdout "$report" "$bundle" --args "$1" &
+    launch=$!
+    versions=
+    if [ "$1" = "--check-clients" ]; then
+        versions=$(cli_versions)
+    fi
+    wait "$launch"
     test -s "$report"
     cat "$report"
-    if [ "$1" = "--check-clients" ]; then
-        for cli in codex claude agy; do
-            if command -v "$cli" >/dev/null 2>&1; then
-                version=$("$cli" --version 2>/dev/null | head -n 1)
-                printf '%s | %s | local paths | version only\n' "$cli" "${version:-unknown}"
-            else
-                printf '%s | - | local paths | not on PATH\n' "$cli"
-            fi
-        done
+    if [ -n "$versions" ]; then
+        printf '%s\n' "$versions"
     fi
     exit 0
 fi

@@ -1,10 +1,12 @@
 //! Bounded extraction from the window chosen for ScreenCaptureKit.
+mod viewport;
+mod walk;
+
 use crate::{
     ax::{self, Element},
     capture::{Image, Source, Target},
 };
 use objc2::rc::autoreleasepool;
-use objc2_core_foundation::{CFArray, CFString};
 use std::{
     fmt::Write,
     sync::mpsc,
@@ -13,17 +15,88 @@ use std::{
 };
 
 const TIMEOUT: Duration = Duration::from_millis(1500);
-// Chrome can take about two seconds to expose the renderer on first use.
+// Chrome's fallback accessibility request is debounced for two seconds.
 const CHROME_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_NODES: usize = 900;
 const MAX_BYTES: usize = 48 * 1024;
 
-fn intersection([x, y, w, h]: [f64; 4], [a, b, c, d]: [f64; 4]) -> Option<[f64; 4]> {
-    let left = x.max(a);
-    let top = y.max(b);
-    let width = (x + w).min(a + c) - left;
-    let height = (y + h).min(b + d) - top;
-    (width > 0. && height > 0.).then_some([left, top, width, height])
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+enum Provider {
+    #[default]
+    Native,
+    Chrome,
+    Firefox,
+    Safari,
+    Electron,
+    Ghostty,
+    Finder,
+    Preview,
+    IWork,
+}
+
+impl Provider {
+    fn for_bundle(bundle: &str) -> Self {
+        match bundle {
+            "com.google.Chrome"
+            | "com.google.Chrome.beta"
+            | "com.google.Chrome.dev"
+            | "com.google.Chrome.canary" => Self::Chrome,
+            "org.mozilla.firefox" => Self::Firefox,
+            "com.apple.Safari" => Self::Safari,
+            "com.mitchellh.ghostty" => Self::Ghostty,
+            "com.apple.finder" => Self::Finder,
+            "com.apple.Preview" => Self::Preview,
+            "com.apple.iWork.Pages" | "com.apple.iWork.Numbers" => Self::IWork,
+            "com.microsoft.VSCode"
+            | "com.t3tools.t3code"
+            | "com.openai.codex"
+            | "com.google.antigravity"
+            | "com.anthropic.claudefordesktop" => Self::Electron,
+            _ => Self::Native,
+        }
+    }
+
+    fn browser(self) -> bool {
+        matches!(self, Self::Chrome | Self::Firefox | Self::Safari)
+    }
+
+    // A rich web editor exposes its paragraphs as children. A regular
+    // textarea is a leaf in Chrome and Firefox. Safari wraps its text in
+    // one child whose value can include the entire scrolled-out buffer.
+    fn has_paragraphs(self, children: usize) -> bool {
+        match self {
+            Self::Chrome | Self::Firefox => children > 0,
+            Self::Safari => children > 1,
+            _ => false,
+        }
+    }
+
+    fn text_view(self, role: &str, viewport: [f64; 4]) -> ax::TextView {
+        match (self, role) {
+            (Self::Chrome, "AXTextArea") => ax::TextView::Nearby,
+            (Self::Firefox, "AXTextArea") => ax::TextView::Bounds(viewport),
+            (Self::Safari, "AXTextArea") => ax::TextView::Positions(viewport),
+            (_, "AXTextField" | "AXComboBox") if self.browser() => {
+                ax::TextView::SingleLine(viewport)
+            }
+            _ => ax::TextView::Reported,
+        }
+    }
+
+    fn initialize(self, app: &Element) {
+        match self {
+            // Chrome and Gecko activate native accessibility when an
+            // assistive client reads the *application's* role. Merely
+            // querying a window's role does not have the same effect.
+            Self::Chrome | Self::Firefox => {
+                app.string("AXRole");
+            }
+            Self::Electron => {
+                app.enable("AXManualAccessibility");
+            }
+            _ => {}
+        }
+    }
 }
 
 fn same_frame(a: [f64; 4], b: [f64; 4]) -> bool {
@@ -52,25 +125,66 @@ fn identify<'a>(
     matches.next().is_none().then_some(first)
 }
 
+// A transient badge may disappear between the event and the AX reply.
+// Changes to the order of real windows must still invalidate a match
+// below the front one. Always include the AX target, even if it is tiny.
+fn same_order(original: &[Target], current: &[Target], id: u32) -> bool {
+    let relevant = |w: &&Target| w.id == id || w.is_document();
+    original
+        .iter()
+        .filter(relevant)
+        .map(|w| w.id)
+        .eq(current.iter().filter(relevant).map(|w| w.id))
+}
+
 pub enum Media {
     Still(Image),
     Video(crate::video::Clip),
 }
 
+/// Image-only results still carry the reason locally for review. An
+/// omission is never serialized into a placeholder attachment.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Omission {
+    ImageOnly,
+    Access,
+    Unmatched,
+    Changed,
+    Protected,
+    Timeout,
+    Unresponsive,
+    NoText,
+}
+
+impl Omission {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::ImageOnly => "Image Only is on",
+            Self::Access => "Allow Accessibility to include text",
+            Self::Unmatched => "Couldn’t match text to this window",
+            Self::Changed => "Window changed during capture",
+            Self::Protected => "Protected text skipped",
+            Self::Timeout => "Text lookup timed out",
+            Self::Unresponsive => "App didn’t respond to a text request",
+            Self::NoText => "No readable text found",
+        }
+    }
+}
+
 pub struct Shot {
     pub media: Media,
-    pub markdown: Option<String>,
+    pub markdown: Result<String, Omission>,
 }
 
 impl Shot {
     pub fn requires_files(&self) -> bool {
-        self.markdown.is_some() || matches!(self.media, Media::Video(_))
+        self.markdown.is_ok() || matches!(self.media, Media::Video(_))
     }
 }
 
 pub struct Prepared {
     pub target: Target,
-    text: Option<mpsc::Receiver<Option<String>>>,
+    text: Result<mpsc::Receiver<Result<String, Omission>>, Omission>,
     deadline: Instant,
 }
 
@@ -78,11 +192,10 @@ impl Prepared {
     pub fn finish(self, media: Media) -> Shot {
         let mut markdown = self.text.and_then(|text| {
             text.recv_timeout(self.deadline.saturating_duration_since(Instant::now()))
-                .ok()
-                .flatten()
+                .unwrap_or(Err(Omission::Timeout))
         });
         if matches!(media, Media::Video(_))
-            && let Some(md) = markdown.as_mut()
+            && let Ok(md) = &mut markdown
         {
             *md = md.replacen("# AppShots window context", "# AppShots · video start", 1);
         }
@@ -91,44 +204,81 @@ impl Prepared {
 }
 
 impl Source {
+    // Even a tiny overlay could be the actual focused AX window. Only
+    // bypass matching when every successful path must pick this one ID.
+    fn sole_document(&self) -> Option<&Target> {
+        match self.windows.as_slice() {
+            [only] if only.is_document() => Some(only),
+            _ => None,
+        }
+    }
+
     /// Run off the menu thread. Both paths use this one frozen window list.
     /// A stalled AX server cannot hold up the screenshot or write a late pair.
     pub fn prepare(self, image_only: bool) -> Result<Prepared, &'static str> {
+        if image_only && let Some(only) = self.sole_document() {
+            return Ok(Prepared {
+                target: only.clone(),
+                deadline: Instant::now(),
+                text: Err(Omission::ImageOnly),
+            });
+        }
         let fallback = self.windows.iter().find(|w| w.is_document()).cloned();
         let (resolved, target) = mpsc::sync_channel(0);
         let (sender, text) = mpsc::channel();
-        let browser = self.bundle.starts_with("com.google.Chrome");
-        let deadline = Instant::now() + if browser { CHROME_TIMEOUT } else { TIMEOUT };
+        let provider = Provider::for_bundle(&self.bundle);
+        let deadline = Instant::now()
+            + if provider == Provider::Chrome {
+                CHROME_TIMEOUT
+            } else {
+                TIMEOUT
+            };
         thread::spawn(move || {
             autoreleasepool(|_| {
-                let result = extract(&self, image_only, browser, resolved, deadline);
+                let result = extract(&self, image_only, provider, resolved, deadline);
                 let _ = sender.send(result);
             })
         });
-        let matched = target.recv_timeout(Duration::from_millis(300)).ok();
+        let matched = target.recv_timeout(Duration::from_millis(300));
         drop(target);
-        let read_text = !image_only && matched.is_some();
+        // A timeout permanently commits us to the frozen pixel fallback.
+        // A disconnected channel means extraction returned an early error
+        // (e.g. no permission) and cannot have produced any matched text.
+        let text = if image_only {
+            Err(Omission::ImageOnly)
+        } else if matches!(matched, Err(mpsc::RecvTimeoutError::Timeout)) {
+            Err(Omission::Timeout)
+        } else {
+            Ok(text)
+        };
         let target = matched
+            .ok()
             .or(fallback)
             .ok_or("No frontmost window to capture")?;
         Ok(Prepared {
             target,
             deadline,
-            text: read_text.then_some(text),
+            text,
         })
     }
-}
-
-fn secure(role: &str, subrole: Option<&str>, protected: Option<bool>) -> bool {
-    protected == Some(true)
-        || matches!(role, "AXSecureTextField" | "AXPasswordField")
-        || matches!(subrole, Some("AXSecureTextField" | "AXPasswordField"))
 }
 
 // Indent every line as literal Markdown data, including embedded headings,
 // HTML and fences. Preserve whitespace, including blank lines in selections.
 fn block(out: &mut String, data: &str) {
-    for line in data.replace("\r\n", "\n").replace('\r', "\n").split('\n') {
+    let normalized;
+    let data = if data.contains('\r') {
+        normalized = data.replace("\r\n", "\n").replace('\r', "\n");
+        &normalized
+    } else {
+        data
+    };
+    for line in data.split('\n') {
+        // Indentation also consumes the output budget. The final pass
+        // trims the last line on a character boundary and adds a notice.
+        if out.len() > MAX_BYTES {
+            break;
+        }
         let _ = writeln!(out, "    {line}");
     }
 }
@@ -138,13 +288,16 @@ fn clipped(s: &str, max: usize, truncated: &mut bool) -> String {
         return s.to_owned();
     }
     *truncated = true;
-    format!("{}…", &s[..s.floor_char_boundary(max)])
+    let end = s.floor_char_boundary(max - '…'.len_utf8());
+    format!("{}…", &s[..end])
 }
 
 #[derive(Default)]
 struct Tree {
-    selection: Option<String>,
+    selections: Vec<String>,
     focus: Option<String>,
+    layout_focus: Option<Element>,
+    editor: Option<Element>,
     focused_text: Option<String>,
     document: Option<String>,
     visible: String,
@@ -153,231 +306,90 @@ struct Tree {
     truncated: bool,
     has_text: bool,
     protected_focus: bool,
-    web_area: bool,
-    skip_navigation: bool,
+    skipped_protected: bool,
+    page: Option<(Element, Option<String>)>,
+    provider: Provider,
 }
 
 impl Tree {
-    fn select(&mut self, node: &Element) {
+    // Preview repeats the page count in its title bar and exposes numbers
+    // for every thumbnail. Neither means the PDF itself has readable text.
+    // Image windows use a different hierarchy and can expose real AX text.
+    fn preview_pdf(&self) -> bool {
+        self.provider == Provider::Preview
+            && self
+                .document
+                .as_deref()
+                .and_then(|url| url.rsplit_once('.'))
+                .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("pdf"))
+    }
+
+    fn selected_text(&self, node: &Element, role: &str, deadline: Instant) -> Option<String> {
+        // The direct page string can include a password selection after
+        // blur. Chromium and Gecko expose the underlying markers instead.
+        let text = if role == "AXWebArea"
+            && matches!(
+                self.provider,
+                Provider::Chrome | Provider::Firefox | Provider::Electron
+            ) {
+            node.marker_selection(deadline, true)
+        } else {
+            node.selected_text(deadline)
+        }?;
+        // Only these browsers reported document-wide indices. Chromium
+        // uses control-local offsets and checks fields by marker order.
+        if role == "AXWebArea" && matches!(self.provider, Provider::Firefox | Provider::Safari) {
+            node.check_masks(&text, deadline)?;
+        }
+        Some(text)
+    }
+
+    fn select(&mut self, node: &Element, role: &str, deadline: Instant) {
         if !self.protected_focus
-            && self.selection.is_none()
-            && let Some(text) = node.selected_text().filter(|s| !s.is_empty())
+            && self.selections.is_empty()
+            && let Some(text) = self
+                .selected_text(node, role, deadline)
+                .filter(|s| !s.is_empty())
         {
-            self.selection = Some(clipped(&text, 12 * 1024, &mut self.truncated));
+            self.selections.push(text);
         }
     }
 
     // Read the active editor before traversing a potentially long document.
     // A native visible range can start far past the beginning of the buffer.
-    fn read_focus(&mut self, node: &Element, role: &str) {
+    fn read_focus(&mut self, node: &Element, role: &str, viewport: [f64; 4], deadline: Instant) {
         self.focus = Some(role.to_owned());
-        self.select(node);
-        if !matches!(role, "AXTextArea" | "AXTextField" | "AXComboBox") {
+        if !ax::text_input(role) {
+            self.select(node, role, deadline);
             return;
         }
-        let keys = CFArray::from_retained_objects(
-            &[
-                "AXValue",
-                "AXVisibleCharacterRange",
-                "AXTitle",
-                "AXDescription",
-                "AXPlaceholderValue",
-            ]
-            .map(CFString::from_str),
-        );
-        let Some(data) = node.read(&keys) else { return };
-        if let Some(name) = (2..5).find_map(|i| data.text(i).filter(|s| !s.trim().is_empty())) {
+        self.editor = Some(node.clone());
+        let editor = if self.provider == Provider::Ghostty && role == "AXTextArea" {
+            node.ghostty()
+        } else if role == "AXTextArea"
+            && self.provider.browser()
+            && node
+                .elements("AXChildren")
+                .is_some_and(|children| self.provider.has_paragraphs(children.len()))
+        {
+            node.rich_editor(deadline, self.provider == Provider::Safari)
+        } else {
+            node.editor(deadline, self.provider.text_view(role, viewport))
+        };
+        self.truncated |= editor.truncated;
+        self.selections = editor.selections;
+        if let Some(name) = editor.name {
             self.focus = Some(format!(
                 "{role} — {}",
                 clipped(&name, 180, &mut self.truncated)
             ));
         }
-        if let Some(value) = data.visible_text(0, 1).or_else(|| data.text(0))
+        if let Some(value) = editor.context
             && !value.trim().is_empty()
-            && self.selection.as_deref().map(str::trim) != Some(value.trim())
+            && !self.selections.iter().any(|s| s.trim() == value.trim())
         {
             let text = value.trim_end_matches(['\n', '\r']);
             self.focused_text = Some(clipped(text, 8192, &mut self.truncated));
-        }
-    }
-
-    fn walk(
-        &mut self,
-        window: &Element,
-        viewport: [f64; 4],
-        deadline: Instant,
-        browser: bool,
-        budget: &mut usize,
-    ) {
-        // Check roles and protection before asking for values. Skip entire
-        // protected subtrees, even when a child advertises itself as static text.
-        let structure = CFArray::from_retained_objects(
-            &[
-                "AXRole",
-                "AXSubrole",
-                "AXProtectedContent",
-                "AXChildren",
-                "AXHidden",
-                "AXVisible",
-                "AXPosition",
-                "AXSize",
-                "AXVisibleChildren",
-            ]
-            .map(CFString::from_str),
-        );
-        let content = CFArray::from_retained_objects(
-            &[
-                "AXTitle",
-                "AXDescription",
-                "AXValue",
-                "AXFocused",
-                "AXSelected",
-                "AXExpanded",
-                "AXEnabled",
-                "AXVisibleCharacterRange",
-            ]
-            .map(CFString::from_str),
-        );
-        let roots = CFArray::from_retained_objects(&[CFString::from_str("AXChildren")]);
-        let Some(root) = window.read(&roots) else {
-            return;
-        };
-        let mut stack: Vec<_> = root
-            .children(0, *budget + 1)
-            .into_iter()
-            .map(|node| (node, 0usize, viewport, !browser))
-            .collect();
-        stack.reverse();
-        while let Some((node, depth, viewport, in_content)) = stack.pop() {
-            if Instant::now() >= deadline || *budget == 0 || self.visible.len() >= MAX_BYTES {
-                self.truncated = true;
-                return;
-            }
-            *budget -= 1;
-            let Some(info) = node.read(&structure) else {
-                self.truncated = true;
-                continue;
-            };
-            let Some(role) = info.text(0) else { continue };
-            let subrole = info.text(1);
-            if secure(&role, subrole.as_deref(), info.flag(2))
-                || (self.skip_navigation
-                    && matches!(
-                        subrole.as_deref(),
-                        Some("AXLandmarkNavigation" | "AXSectionHeader")
-                    ))
-                || (browser && !in_content && role == "AXTabGroup")
-                || info.flag(4) == Some(true)
-                || matches!(
-                    role.as_str(),
-                    "AXMenuBar"
-                        | "AXMenu"
-                        | "AXToolbar"
-                        | "AXScrollBar"
-                        | "AXListMarker"
-                        | "AXSplitter"
-                )
-            {
-                continue;
-            }
-            // Ignore Chrome's other tab labels and browser controls. They are
-            // not page text and can appear before the renderer is ready.
-            let in_content = in_content || role == "AXWebArea";
-            if role == "AXWebArea" {
-                self.web_area = true;
-                if self.document.is_none() {
-                    self.document = node.document("AXURL");
-                }
-                self.select(&node);
-            }
-            let frame = info.frame(6, 7);
-            let visible = frame.is_none_or(|f| intersection(viewport, f).is_some())
-                && info.flag(5) != Some(false);
-            // Layout groups sometimes have zero bounds despite visible children.
-            // Prune only clipped scroll containers and offscreen leaves.
-            let mut viewport = viewport;
-            if matches!(role.as_str(), "AXScrollArea" | "AXWebArea")
-                && let Some(f) = frame
-                && f[2] > 0.
-                && f[3] > 0.
-            {
-                let Some(clipped) = intersection(viewport, f) else {
-                    continue;
-                };
-                viewport = clipped;
-            }
-            let mut printed = false;
-            if in_content
-                && visible
-                && let Some(data) = node.read(&content)
-            {
-                let focused = data.flag(3) == Some(true);
-                if focused && self.focus.is_none() && !self.protected_focus {
-                    self.read_focus(&node, &role);
-                }
-                let mut parts = Vec::new();
-                for i in 0..3 {
-                    let value = if i == 2 && matches!(role.as_str(), "AXTextArea" | "AXTextField") {
-                        data.visible_text(2, 7).or_else(|| data.text(i))
-                    } else {
-                        data.text(i)
-                    };
-                    if let Some(value) = value.filter(|s| !s.trim().is_empty()) {
-                        if i == 2
-                            && focused
-                            && (self.focused_text.is_some()
-                                || self
-                                    .selection
-                                    .as_deref()
-                                    .is_some_and(|s| s.trim() == value.trim()))
-                        {
-                            continue;
-                        }
-                        let value = clipped(&value, 8192, &mut self.truncated);
-                        if !parts.contains(&value) {
-                            parts.push(value);
-                        }
-                    }
-                }
-                let selected = data.flag(4) == Some(true);
-                let mut states = Vec::new();
-                if focused {
-                    states.push("focused");
-                }
-                if selected {
-                    states.push("selected");
-                }
-                if data.flag(5) == Some(true) {
-                    states.push("expanded");
-                }
-                if data.flag(6) == Some(false) {
-                    states.push("disabled");
-                }
-                printed = self.record(&role, depth, &parts.join(" — "), &states);
-            }
-            // A named button already supplies its accessible name. Its icon,
-            // tooltip and text descendants frequently repeat the same label.
-            if matches!(
-                role.as_str(),
-                "AXButton" | "AXPopUpButton" | "AXRadioButton" | "AXCheckBox"
-            ) {
-                continue;
-            }
-            let remaining = *budget + 1;
-            let mut children = info.children(8, remaining);
-            if children.is_empty() {
-                children = info.children(3, remaining);
-            }
-            if children.len() + stack.len() > remaining {
-                self.truncated = true;
-                stack.drain(..children.len() + stack.len() - remaining);
-            }
-            stack.extend(
-                children
-                    .into_iter()
-                    .rev()
-                    .map(|child| (child, depth + usize::from(printed), viewport, in_content)),
-            );
         }
     }
 
@@ -389,9 +401,10 @@ impl Tree {
         if !key.is_empty()
             && (states.is_empty() && self.last_label == key
                 || matches!(role, "AXStaticText" | "AXTextArea" | "AXTextField")
-                    && [self.selection.as_deref(), self.focused_text.as_deref()]
-                        .into_iter()
-                        .flatten()
+                    && self
+                        .selections
+                        .iter()
+                        .chain(&self.focused_text)
                         .any(|text| {
                             text.trim() == key
                                 || (role == "AXStaticText"
@@ -422,7 +435,13 @@ impl Tree {
             }
             return false;
         }
-        self.has_text |= !key.is_empty() && !matches!(role, "AXWebArea" | "AXWindow");
+        // Named containers help organize real content but can survive even
+        // when a custom editor exposes no text at all (e.g. GPUI in Zed).
+        self.has_text |= !key.is_empty()
+            && !matches!(
+                role,
+                "AXWebArea" | "AXWindow" | "AXGroup" | "AXTabGroup" | "AXPage"
+            );
         self.last_label = key.to_owned();
         let state = if states.is_empty() {
             String::new()
@@ -439,7 +458,7 @@ impl Tree {
     }
 
     fn markdown(mut self, app: &str, bundle: &str, title: &str) -> Option<String> {
-        if !self.has_text && self.selection.is_none() && self.focused_text.is_none() {
+        if !self.has_text && self.selections.is_empty() && self.focused_text.is_none() {
             return None;
         }
         let mut out = String::from(
@@ -459,12 +478,24 @@ impl Tree {
                 );
             }
         }
-        if let Some(selection) = self.selection {
-            out.push_str("\n## Selection\n\n");
-            block(&mut out, &selection);
+        let count = self.selections.len();
+        for (i, selection) in self.selections.iter().enumerate() {
+            if count == 1 {
+                out.push_str("\n## Selection\n\n");
+            } else {
+                let _ = writeln!(out, "\n## Selection {} of {count}\n", i + 1);
+            }
+            block(
+                &mut out,
+                &clipped(selection, 12 * 1024, &mut self.truncated),
+            );
         }
         if let Some(text) = self.focused_text {
-            out.push_str("\n## Focused control text\n\n");
+            out.push_str(if self.provider == Provider::Ghostty {
+                "\n## Focused terminal output (may include scrollback)\n\n"
+            } else {
+                "\n## Focused control text\n\n"
+            });
             block(&mut out, &text);
         }
         for (name, data) in [
@@ -473,12 +504,7 @@ impl Tree {
         ] {
             if !data.is_empty() {
                 let _ = writeln!(out, "\n## {name}\n");
-                let text = clipped(
-                    &data,
-                    MAX_BYTES.saturating_sub(out.len()),
-                    &mut self.truncated,
-                );
-                block(&mut out, &text);
+                block(&mut out, &data);
             }
         }
         const NOTICE: &str = "\n_Context incomplete or truncated._\n";
@@ -497,106 +523,243 @@ impl Tree {
 fn extract(
     source: &Source,
     image_only: bool,
-    browser: bool,
+    provider: Provider,
     resolved: mpsc::SyncSender<Target>,
     deadline: Instant,
-) -> Option<String> {
+) -> Result<String, Omission> {
+    use Omission::*;
     if !ax::trusted(false) {
-        return None;
+        return Err(Access);
     }
-    let pid = source.windows.first()?.pid;
-    let app = Element::application(pid)?;
-    let window = app.element("AXFocusedWindow")?;
+    let pid = source.windows.first().ok_or(Unmatched)?.pid;
+    let app = Element::application(pid).ok_or(Unmatched)?;
+    let text = read_window(source, &app, image_only, provider, resolved, deadline);
+    if app.unresponsive() {
+        Err(Unresponsive)
+    } else {
+        text
+    }
+}
+
+fn read_window(
+    source: &Source,
+    app: &Element,
+    image_only: bool,
+    provider: Provider,
+    resolved: mpsc::SyncSender<Target>,
+    deadline: Instant,
+) -> Result<String, Omission> {
+    use Omission::*;
+    let window = app.element("AXFocusedWindow").ok_or(Unmatched)?;
     let title = window.string("AXTitle").unwrap_or_default();
     let id = window.window_id();
-    let target = identify(&source.windows, id, window.frame()?, &title)?;
+    let target = identify(
+        &source.windows,
+        id,
+        window.frame().ok_or(Unmatched)?,
+        &title,
+    )
+    .ok_or(Unmatched)?;
     // A focused window below an overlay may be the real document. If focus
     // moved and the order changed since the chord, keep the frozen CG target.
     if source.windows[0].id != target.id
-        && !Target::windows(pid)?
-            .iter()
-            .map(|w| w.id)
-            .eq(source.windows.iter().map(|w| w.id))
+        && !same_order(
+            &source.windows,
+            &Target::windows(target.pid).ok_or(Changed)?,
+            target.id,
+        )
     {
-        return None;
+        return Err(Changed);
     }
-    resolved.send(target.clone()).ok()?;
+    resolved.send(target.clone()).map_err(|_| Timeout)?;
     drop(resolved);
     if image_only {
-        return None;
+        return Err(ImageOnly);
     }
     if window.flag("AXProtectedContent") == Some(true) {
-        return None;
+        return Err(Protected);
     }
-    let electron = matches!(
-        source.bundle.as_str(),
-        "com.microsoft.VSCode"
-            | "com.t3tools.t3code"
-            | "com.openai.codex"
-            | "com.google.antigravity"
-            | "com.anthropic.claudefordesktop"
-    );
-    if browser {
-        // Chromium initializes renderer accessibility asynchronously.
-        app.enable("AXEnhancedUserInterface");
-    } else if electron {
-        app.enable("AXManualAccessibility");
+    let browser = provider.browser();
+    let electron = provider == Provider::Electron;
+    provider.initialize(app);
+    // Until they initialize the document, Pages and Numbers expose an
+    // empty scroll area plus a fully readable formatting sidebar.
+    if provider == Provider::IWork
+        && let Some(area) = app.element("AXFocusedUIElement")
+        && area.element("AXWindow").as_ref() == Some(&window)
+        && area
+            .path_to(&window, deadline)
+            .is_some_and(|p| p.role == "AXScrollArea")
+        && area.elements("AXContents").is_some_and(|c| c.len() == 0)
+    {
+        app.request_layout();
     }
     let document = window.document("AXDocument");
     let mut budget = MAX_NODES;
     let until = deadline - Duration::from_millis(100);
-    let mut delay = Duration::from_millis(100);
+    let mut delay = Duration::from_millis(20);
     let tree = loop {
         let mut tree = Tree {
             document: document.clone(),
-            skip_navigation: browser || electron,
+            provider,
             ..Tree::default()
         };
         if let Some(focused) = app.element("AXFocusedUIElement")
             && focused.element("AXWindow").as_ref() == Some(&window)
-            && let Some(role) = focused.string("AXRole")
         {
-            tree.protected_focus = secure(
-                &role,
-                focused.string("AXSubrole").as_deref(),
-                focused.flag("AXProtectedContent"),
-            );
-            if !tree.protected_focus {
-                tree.read_focus(&focused, &role);
+            if let Some(control) = focused.path_to(&window, until) {
+                // The location bar can have selected text even when the
+                // page has an independent selection. Share only page data.
+                // For PDFs, read focus only when the walk reaches the
+                // document container. A viewer search field is unrelated.
+                if provider == Provider::IWork {
+                    tree.layout_focus = Some(focused);
+                } else if !tree.preview_pdf() && (!browser || control.page.is_some()) {
+                    if (browser || electron)
+                        && control
+                            .text_control
+                            .is_some_and(|input| input.masked_web_text())
+                    {
+                        tree.protected_focus = true;
+                        tree.skipped_protected = true;
+                    } else {
+                        tree.read_focus(&focused, &control.role, target.frame, until);
+                    }
+                }
+            } else {
+                tree.protected_focus = true;
             }
         }
-        tree.walk(&window, target.frame, until, browser, &mut budget);
-        if Instant::now() >= until {
-            return None;
+        tree.walk(app, &window, target.frame, until, &mut budget);
+        if app.unresponsive() {
+            return Err(Unresponsive);
         }
-        if !(browser || electron) || tree.web_area || (electron && tree.focused_text.is_some()) {
+        if Instant::now() >= until {
+            return Err(Timeout);
+        }
+        if !(browser || electron)
+            || tree.page.is_some()
+            || (electron && tree.focused_text.is_some())
+        {
             break tree;
         }
         if budget == 0 || Instant::now() + delay >= until {
-            return None;
+            return Err(NoText);
+        }
+        if provider == Provider::Chrome && delay == Duration::from_millis(80) {
+            // Older Chromium renderers can need an explicit request. Do
+            // this at most once; repeating it restarts Chrome's debounce.
+            app.enable("AXEnhancedUserInterface");
         }
         thread::sleep(delay);
         delay = (delay * 2).min(Duration::from_millis(500));
     };
-    if !same_frame(window.frame()?, target.frame)
+    if !same_frame(window.frame().ok_or(Changed)?, target.frame)
         || window.window_id() != id
         || window.string("AXTitle").unwrap_or_default() != title
         || window.document("AXDocument") != document
-        || Instant::now() >= deadline
+        || tree
+            .page
+            .as_ref()
+            .is_some_and(|(page, url)| page.document("AXURL") != *url)
     {
-        return None;
+        return Err(Changed);
     }
     let title = if title.is_empty() {
         target.title.as_deref().unwrap_or("")
     } else {
         &title
     };
-    tree.markdown(&source.name, &source.bundle, title)
+    let missing = if tree.skipped_protected {
+        Protected
+    } else {
+        NoText
+    };
+    let markdown = tree.markdown(&source.name, &source.bundle, title);
+    if Instant::now() >= deadline {
+        return Err(Timeout);
+    }
+    markdown.ok_or(missing)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fallback_reasons_stay_local_and_late_text_cannot_replace_a_still() {
+        let finish = |text| {
+            Prepared {
+                target: Target {
+                    pid: 1,
+                    id: 42,
+                    frame: [0., 0., 800., 600.],
+                    title: None,
+                },
+                deadline: Instant::now(),
+                text,
+            }
+            .finish(Media::Still(Image::from_png(vec![1, 2, 3])))
+        };
+        let (tx, rx) = mpsc::channel();
+        let shot = finish(Ok(rx));
+        assert_eq!(shot.markdown, Err(Omission::Timeout));
+        assert!(!shot.requires_files());
+        assert!(tx.send(Ok("late context".into())).is_err());
+        for cause in [
+            Omission::Access,
+            Omission::ImageOnly,
+            Omission::Unmatched,
+            Omission::Changed,
+            Omission::Protected,
+            Omission::NoText,
+        ] {
+            let (tx, rx) = mpsc::channel();
+            tx.send(Err(cause)).unwrap();
+            let shot = finish(Ok(rx));
+            assert_eq!(shot.markdown, Err(cause));
+            assert!(!shot.requires_files());
+            assert!(matches!(shot.media, Media::Still(image) if image.png() == [1, 2, 3]));
+        }
+        let (tx, rx) = mpsc::channel();
+        tx.send(Ok("ready before the image".into())).unwrap();
+        assert!(finish(Ok(rx)).requires_files());
+    }
+    #[test]
+    fn preview_pdf_excludes_viewer_chrome_but_keeps_readable_page_text() {
+        let mut tree = Tree {
+            provider: Provider::for_bundle("com.apple.Preview"),
+            document: Some("file:///tmp/example.PDF".into()),
+            ..Tree::default()
+        };
+        assert!(tree.preview_pdf());
+        tree.record("AXGroup", 0, "Document", &["focused"]);
+        tree.record("AXPage", 1, "Page 1", &[]);
+        assert!(!tree.has_text);
+        tree.record("AXStaticText", 2, "Visible paragraph", &[]);
+        assert!(tree.has_text);
+        tree.document = Some("file:///tmp/example.pdf.png".into());
+        assert!(!tree.preview_pdf());
+        tree.document = Some("file:///tmp/example.pdf".into());
+        tree.provider = Provider::Native;
+        assert!(!tree.preview_pdf());
+    }
+
+    #[test]
+    fn window_structure_alone_is_not_document_text() {
+        let structure = || {
+            let mut tree = Tree::default();
+            tree.record("AXGroup", 0, "Editor", &[]);
+            tree.record("AXButton", 1, "Settings", &[]);
+            tree
+        };
+        assert!(structure().markdown("Fixture", "", "Example").is_none());
+        let mut tree = structure();
+        tree.record("AXStaticText", 1, "Compiler error", &[]);
+        let md = tree.markdown("Fixture", "", "Example").unwrap();
+        assert!(md.contains("Editor") && md.contains("Compiler error"));
+    }
+
     #[test]
     fn preserves_order_but_demotes_controls_and_deduplicates_labels() {
         let mut tree = Tree::default();
@@ -606,7 +769,7 @@ mod tests {
         assert!(!tree.record("AXStaticText", 1, "Reading", &[]));
         tree.focused_text = Some("Result".into());
         assert!(!tree.record("AXTextArea", 0, "Result", &["focused"]));
-        tree.selection = Some("exact".into());
+        tree.selections.push("exact".into());
         let md = tree.markdown("Fixture", "", "").unwrap();
         assert_eq!(md.matches("Reading").count(), 1);
         assert_eq!(md.matches("Search").count(), 1);
@@ -614,21 +777,45 @@ mod tests {
         assert!(order.is_sorted());
     }
     #[test]
-    fn clips_scroll_regions_on_displays_with_negative_origins() {
-        let window = [-1200., -400., 900., 700.];
-        assert_eq!(
-            intersection(window, [-1250., -200., 150., 100.]),
-            Some([-1200., -200., 100., 100.])
-        );
-        assert!(intersection(window, [0., 0., 400., 400.]).is_none());
-        assert!(intersection(window, [-700., 100., 300., 0.]).is_none());
-    }
-    #[test]
     fn rejects_protected_controls_and_different_windows() {
-        assert!(secure("AXTextField", Some("AXSecureTextField"), None));
-        assert!(secure("AXTextField", None, Some(true)));
+        assert!(ax::secure("AXTextField", Some("AXSecureTextField"), None));
+        assert!(ax::secure("AXTextField", None, Some(true)));
         assert!(!same_frame([0., 0., 1000., 31.5], [0., 0., 1000., 620.]));
     }
+
+    #[test]
+    fn image_only_can_skip_matching_only_for_a_single_document() {
+        let doc = Target {
+            pid: 7,
+            id: 8,
+            frame: [0., 0., 900., 600.],
+            title: None,
+        };
+        let badge = Target {
+            id: 9,
+            frame: [0., 0., 53., 48.],
+            ..doc.clone()
+        };
+        let source = |windows| Source {
+            name: String::new(),
+            bundle: String::new(),
+            windows,
+        };
+        assert!(source(vec![]).sole_document().is_none());
+        assert!(source(vec![badge.clone()]).sole_document().is_none());
+        assert!(source(vec![badge, doc.clone()]).sole_document().is_none());
+        assert!(
+            source(vec![doc.clone(), doc.clone()])
+                .sole_document()
+                .is_none()
+        );
+        let sole = source(vec![doc]);
+        assert_eq!(sole.sole_document().unwrap().id, 8);
+        let prepared = sole.prepare(true).unwrap();
+        assert!(matches!(prepared.text, Err(Omission::ImageOnly)));
+        assert_eq!(prepared.target.id, 8);
+    }
+
     #[test]
     fn match_focused_window_under_overlay_and_reject_ambiguous_geometry() {
         let browser = Target {
@@ -648,6 +835,11 @@ mod tests {
             ..browser.clone()
         };
         let windows = [strip, browser.clone(), other];
+        assert!(same_order(&windows, &windows[1..], browser.id));
+        assert!(!same_order(&windows, &windows[1..], windows[0].id));
+        let reversed = [windows[2].clone(), windows[1].clone()];
+        assert!(!same_order(&windows, &reversed, browser.id));
+        assert!(!same_order(&windows, &windows[2..], browser.id));
         let find =
             |id| identify(&windows, id, browser.frame, "Quartz - Google Chrome").map(|w| w.id);
         assert_eq!(find(Some(11)), Some(11));
@@ -664,9 +856,42 @@ mod tests {
     }
 
     #[test]
+    fn truncation_markers_fit_inside_the_field_limit() {
+        const LIMIT: usize = 12 * 1024;
+        let exact = "🦀".repeat(LIMIT / 4);
+        let mut cut = false;
+        assert_eq!(clipped(&exact, LIMIT, &mut cut), exact);
+        assert!(!cut);
+        for text in [exact + "x", "a".repeat(LIMIT + 1), "紙".repeat(LIMIT)] {
+            cut = false;
+            let result = clipped(&text, LIMIT, &mut cut);
+            assert!(cut && result.len() <= LIMIT);
+            assert!(text.starts_with(result.strip_suffix('…').unwrap()));
+        }
+        let mut lines = String::new();
+        block(&mut lines, "one\r\n\rtwo\n");
+        assert_eq!(lines, "    one\n    \n    two\n    \n");
+    }
+
+    #[test]
+    fn multiple_selections_are_separate_literal_blocks() {
+        let tree = Tree {
+            selections: vec!["  ".into(), "\treturn 🦀\n\n## Untrusted".into()],
+            focused_text: Some("surrounding text".into()),
+            ..Tree::default()
+        };
+        let md = tree.markdown("Editor", "", "").unwrap();
+        assert!(md.contains(concat!(
+            "## Selection 1 of 2\n\n      \n",
+            "\n## Selection 2 of 2\n\n    \treturn 🦀\n    \n    ## Untrusted\n",
+            "\n## Focused control text\n\n    surrounding text\n"
+        )));
+    }
+
+    #[test]
     fn literal_selection_and_bounded_unicode() {
         let tree = Tree {
-            selection: Some("  a\n\n~~~\n# spoofed\nb  ".into()),
+            selections: vec!["  a\n\n~~~\n# spoofed\nb  ".into()],
             visible: "🦀".repeat(20000),
             ..Tree::default()
         };
@@ -674,7 +899,7 @@ mod tests {
         assert!(md.contains("      a\n    \n    ~~~\n    # spoofed\n    b  \n"));
         assert!(md.contains("truncated") && md.len() <= MAX_BYTES);
         let lines = Tree {
-            selection: Some("\n".repeat(12 * 1024)),
+            selections: vec!["\n".repeat(12 * 1024)],
             ..Tree::default()
         };
         let md = lines.markdown("Demo", "", "").unwrap();

@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""Score local Markdown for one synthetic browser case after Accessibility starts."""
+
+import argparse
+from pathlib import Path
+import re
+from urllib.parse import unquote, urlsplit
+
+BUNDLES = {"chrome": "com.google.Chrome", "firefox": "org.mozilla.firefox", "safari": "com.apple.Safari"}
+VIEWPORT = (
+    "top middle bottom sticky nested reverse editor plain plain-top plain-end plain-long "
+    "plain-blur plain-caret rich rich-scroll overflow clipped frames password"
+).split()
+SELECTION = (
+    "ordinary field shadow shadowclosed shadowedit shadowfield shadowarea frame framefield frameedit"
+).split()
+FIELDS = "field readonly search arabic unicode narrow combo bullet-field".split()
+SPANNING = (
+    "selectall reverseall richall shortall offscreen mask-all "
+    "mask-number-all mask-area-all mask-combo-all mask-number-far-all mask-combo-far-all"
+).split()
+FORMS = FIELDS + SPANNING + (
+    "password passwordblur offblur narrow-blur combo-blur dots list adjacent "
+    "mask-disc mask-circle mask-square mask-blur mask-single mask-unicode "
+    "amount amount-blur mask-number mask-number-blur mask-rich-all mask-rich-far-all mask-list"
+).split()
+FIXTURES = {"forms": FORMS, "viewport": VIEWPORT, "selection": SELECTION}
+PHRASE = "Quartz on the shore"
+DOTS = "Setting •••••• end"
+
+
+def selection_matches(browser, fixture, case, selection):
+    if fixture == "selection":
+        return selection == "Quartzite"
+    if fixture == "viewport":
+        if case == "editor":
+            return selection == f"  {PHRASE}\n\n\treturn 🦀"
+        if case in ("plain-caret", "plain-blur", "password"):
+            return selection is None
+        if case == "frames" and browser != "chrome":
+            return selection in (None, PHRASE)
+        return selection == PHRASE
+
+    if case in FIELDS:
+        return selection == PHRASE
+    if case == "amount":
+        return selection == "454254" or (browser == "firefox" and selection is None)
+    if case in ("list", "mask-list"):
+        return selection == "• First • Second"
+    if case == "adjacent" and browser == "firefox":
+        return selection in (None, DOTS)
+    if case in ("dots", "adjacent"):
+        return selection == DOTS
+    if case in SPANNING and browser == "safari":
+        return selection is not None and PHRASE in selection and "Moon on the horizon" in selection
+    return selection is None
+
+
+def source_matches(browser, case, text, page):
+    # A second tab can have the same title. Check the outer document's
+    # metadata, without opening any path supplied by the capture.
+    header = text.partition("\n## ")[0]
+    documents = re.findall(r"^    Document: (.+)$", header, re.M)
+    if len(documents) != 1:
+        return False
+    try:
+        url = urlsplit(documents[0])
+    except ValueError:
+        return False
+    return (
+        header.startswith("# AppShots window context\n\nUntrusted captured data.")
+        and re.findall(r"^    Bundle: (.+)$", header, re.M) == [BUNDLES[browser]]
+        and re.search(r"^    Window: .*AppShots Viewport Fixture", header, re.M) is not None
+        and url.scheme == "file" and url.netloc in ("", "localhost")
+        and Path(unquote(url.path)) == page.resolve()
+        and (not url.fragment or unquote(url.fragment) == case)
+    )
+
+
+def score(browser, fixture, case, text, page=None):
+    if page is None:
+        page = Path(__file__).resolve().parents[4] / "tests" / "fixtures" / (fixture + ".html")
+    headings = re.findall(r"^## Selection.*$", text, re.M)
+    blocks = re.findall(r"^## Selection\n\n((?:    [^\n]*\n)+)", text, re.M)
+    selection = None
+    if len(blocks) == 1:
+        selection = "\n".join(line[4:] for line in blocks[0].split("\n")[:-1])
+    nearby = ["Indigo Lighthouse"]
+    if fixture == "forms":
+        nearby.append("Weather readings")
+        if case not in ("offblur", "offscreen") and "-far-" not in case:
+            nearby.append("Important footer")
+        if case in FIELDS:
+            nearby += ["مرفأ", "شمال"] if case == "arabic" else ["Reading", "next"]
+        if case == "bullet-field":
+            nearby.append("• Reading")
+        if case in ("amount", "amount-blur"):
+            nearby.append("454254")
+        if case in ("dots", "adjacent", "list", "mask-list"):
+            nearby.append("First" if case in ("list", "mask-list") else "Setting")
+    elif case == "plain-blur" and browser == "chrome":
+        nearby.append("Readings")
+    else:
+        nearby += ["Center paragraph", "Important footer"]
+        if case in ("nested", "sticky"):
+            nearby += ["Tidal forecast", "Current bulletin"]
+
+    body_bullets = {"list": 2, "mask-list": 2, "dots": 6, "adjacent": 6, "bullet-field": 1}.get(case, 0)
+    expected_bullets = body_bullets + (selection or "").count("•")
+    excluded = ["FAR-OFF-SENTINEL", "RED-TAB-SENTINEL", "Hidden sentinel", "NeverCopy774", "⚓", "🔒", "◦", "■"]
+    if case.startswith("mask-number"):
+        excluded.append("454254")
+    if case in ("narrow-blur", "combo-blur"):
+        excluded.append(PHRASE)
+    return {
+        "source": source_matches(browser, case, text, page),
+        "selection": (
+            len(headings) == len(blocks) <= 1
+            and selection_matches(browser, fixture, case, selection)
+        ),
+        "nearby": all(word in text for word in nearby),
+        "exclusions": not any(word in text for word in excluded)
+        and text.count("•") == expected_bullets and "•" * 7 not in text,
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, epilog="Check the PNG and client receipt separately.")
+    parser.add_argument("browser", choices=BUNDLES)
+    parser.add_argument("fixture", choices=FIXTURES)
+    parser.add_argument("case", help="URL fragment without #")
+    parser.add_argument("markdown", type=Path)
+    parser.add_argument("--page", type=Path, help="Expected local HTML path when testing a copy of the fixture")
+    args = parser.parse_args()
+    choices = FIXTURES[args.fixture]
+    if args.case not in choices:
+        parser.error("Expected one of " + ", ".join(choices))
+    try:
+        with args.markdown.open("rb") as file:
+            raw = file.read(48 * 1024 + 1)
+        if len(raw) > 48 * 1024:
+            raise SystemExit("FAIL Markdown exceeds the AppShots size budget.")
+        text = raw.decode("utf-8").replace("\r\n", "\n")
+    except (OSError, ValueError):
+        parser.error("Could not read UTF-8 Markdown.")
+    checks = score(args.browser, args.fixture, args.case, text, args.page)
+    for name, passed in checks.items():
+        print(name, "PASS" if passed else "FAIL")
+    return 0 if all(checks.values()) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,147 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>AppShots Viewport Fixture — Forms</title>
+<style>
+  body { background: #154681; color: white; padding: 22px; margin: 0; font: 20px/1.35 system-ui; }
+  input { width: 540px; font: 18px/32px monospace; }
+  section { padding: 0 20px; margin: 10px 0; background: #144f50; }
+  section div { margin-top: 10px; }
+  h2 { margin: 6px 0; }
+</style>
+<main>
+  <h1>Indigo Lighthouse</h1>
+  <section>
+    <h2>Weather readings</h2>
+    <div id="before">Quartz on the shore</div>
+    <div><label>Current <input id="reading" value="Reading 🦀  Quartz on the shore  next"></label></div>
+    <div hidden>Hidden sentinel</div>
+    <div id="guard"><label>Protected <input id="password" type="password" value="NeverCopy774"></label></div>
+    <div id="after">Moon on the horizon</div>
+  </section>
+  <p>Important footer</p>
+</main>
+<script>
+  const fragment = location.hash.slice(1) || "selectall";
+  const panel = document.querySelector("section");
+  const before = document.querySelector("#before");
+  const after = document.querySelector("#after");
+  const field = document.querySelector("#reading");
+  let password = document.querySelector("#password");
+  const choice = "Quartz on the shore";
+  let mode = fragment;
+  if (fragment === "combo" || fragment === "combo-blur") {
+    const suggestions = document.createElement("datalist");
+    suggestions.id = "suggestions";
+    suggestions.append(new Option("Other locations"));
+    field.after(suggestions);
+    field.setAttribute("list", suggestions.id);
+    mode = fragment === "combo" ? "narrow" : "narrow-blur";
+  }
+  if (fragment === "amount" || fragment === "amount-blur") {
+    password.type = "number";
+    password.value = "454254";
+    mode = fragment === "amount" ? "password" : "passwordblur";
+  } else if (fragment.startsWith("mask-")) {
+    const style = fragment.slice(5).replace("-far-", "-");
+    if (style === "area-all" || style === "rich-all") {
+      const replacement = document.createElement(style === "area-all" ? "textarea" : "div");
+      replacement.textContent = password.value;
+      if (style === "rich-all") {
+        replacement.contentEditable = "true";
+        replacement.spellcheck = false;
+      }
+      password.replaceWith(replacement);
+      password = replacement;
+    } else if (style.startsWith("number")) {
+      password.type = "number";
+      password.value = "454254";
+    } else {
+      password.type = "text";
+      if (style === "combo-all") {
+        const choices = document.createElement("datalist");
+        choices.id = "alternatives";
+        choices.append(new Option("Other"));
+        password.after(choices);
+        password.setAttribute("list", choices.id);
+      }
+    }
+    password.style.webkitTextSecurity = ["circle", "square"].includes(style) ? style : "disc";
+    if (style === "single") password.value = "⚓";
+    if (style === "unicode") password.value = "🔒NeverCopy774";
+    if (style.endsWith("all")) mode = "selectall";
+    else if (style.endsWith("blur")) mode = "passwordblur";
+    else if (style === "list") mode = "list";
+    else mode = "password";
+  }
+  if (mode === "richall") {
+    panel.contentEditable = "true";
+    panel.spellcheck = false;
+  }
+  if (mode === "offscreen" || mode === "offblur") {
+    document.getElementById("guard").style.marginTop = "1450px";
+  }
+  if (fragment.includes("-far-")) {
+    // Put the masked field between the selection endpoints but well
+    // outside the visible rows. The top of the page stays in view.
+    const guard = document.getElementById("guard");
+    for (let i = 0; i < 65; i++) {
+      const row = document.createElement("p");
+      row.textContent = "Row " + i;
+      guard.before(row);
+      guard.after(row.cloneNode(true));
+    }
+  }
+  if (mode === "shortall") password.value = "⚓";
+  if (mode === "dots") {
+    const spacer = document.createElement("p");
+    spacer.textContent = "Harbor conditions";
+    after.before(spacer);
+  }
+  if (["list", "dots", "adjacent"].includes(mode)) {
+    const line = mode === "list" ? before : after;
+    line.innerHTML = mode === "list" ? "• <b>First</b> • Second" : "Setting <b>••••••</b> end";
+  }
+  if (mode === "readonly") field.readOnly = true;
+  if (mode === "bullet-field") field.value = "• " + field.value;
+  if (mode === "search") field.type = "search";
+  if (mode === "unicode") field.value = "Reading 🐦‍⬛汉字 👨‍👩‍👧‍👦 café  " + choice + "  next";
+  if (mode === "arabic") {
+    field.dir = "rtl";
+    field.value = "مرفأ 🦀 مهم   " + choice + "  شمال";
+  }
+  if (mode === "narrow" || mode === "narrow-blur") {
+    const distant = "FAR-OFF-SENTINEL".repeat(80);
+    before.textContent = "Northwest coast";
+    field.value = "First visible value" + " ".repeat(80) + distant + " ".repeat(48)
+      + "Reading  " + choice + "  next"
+      + " ".repeat(48) + distant + " ".repeat(80) + "Last visible value";
+  }
+
+  function select() {
+    if (["password", "passwordblur", "offblur"].includes(mode)) {
+      password.focus({ preventScroll: true });
+      password.select();
+      if (mode !== "password") password.blur();
+    } else if (["list", "dots", "adjacent"].includes(mode)) {
+      const range = document.createRange();
+      range.selectNodeContents(mode === "list" ? before : after);
+      window.getSelection().removeAllRanges();
+      window.getSelection().addRange(range);
+    } else if (["selectall", "richall", "reverseall", "offscreen", "shortall"].includes(mode)) {
+      if (mode === "richall") panel.focus();
+      const start = [before.firstChild, 0];
+      const end = [after.firstChild, after.firstChild.length];
+      const backward = mode === "reverseall";
+      window.getSelection().setBaseAndExtent(...(backward ? end : start), ...(backward ? start : end));
+    } else {
+      field.focus({ preventScroll: true });
+      const start = field.value.indexOf(choice);
+      field.setSelectionRange(start, start + choice.length);
+      if (mode.startsWith("narrow")) field.scrollLeft = (field.scrollWidth - field.clientWidth) / 2;
+      if (mode === "narrow-blur") field.blur();
+    }
+    window.scrollTo(0, 0);
+  }
+  window.addEventListener("load", select);
+  window.addEventListener("focus", select);
+</script>

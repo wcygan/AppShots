@@ -13,21 +13,49 @@ use appshots::{
     video::{self, AudioSources, Command},
 };
 use block2::RcBlock;
-use objc2::{MainThreadMarker, rc::autoreleasepool};
-use objc2_app_kit::{
-    NSApplication, NSApplicationActivationOptions, NSApplicationActivationPolicy, NSPasteboard,
-    NSWorkspace,
+use dispatch2::DispatchQueue;
+use objc2::{
+    MainThreadMarker,
+    rc::{Retained, autoreleasepool},
 };
-use objc2_foundation::{NSRunLoop, NSRunLoopCommonModes, NSTimer};
-use permissions::{Grants, Permission};
+use objc2_app_kit::{
+    NSApplication, NSApplicationActivationOptions, NSApplicationActivationPolicy, NSEvent,
+    NSEventMask, NSPasteboard, NSRunningApplication, NSWorkspace,
+};
+use objc2_core_graphics::CGPreflightListenEventAccess;
+use objc2_foundation::{NSDate, NSRunLoop, NSRunLoopCommonModes, NSTimer};
+use permissions::Grants;
 use shortcut::{Gesture, HOLD, Shortcut};
 use std::time::{Duration, Instant};
 use std::{
-    cell::RefCell,
+    cell::{OnceCell, RefCell},
     sync::mpsc::{self, Receiver, TryRecvError},
     thread,
 };
 use ui::{MenuAction, Ui};
+
+thread_local! {
+    // Only the main thread owns the timer and the AppKit state in its block.
+    static UI_TIMER: OnceCell<Retained<NSTimer>> = const { OnceCell::new() };
+}
+
+// Bring the next AppKit tick forward, then return to the run loop. Calling
+// fire() inside a main-queue block can open a modal preview in that block,
+// preventing AVPlayer's own main-queue callbacks from showing the movie.
+fn poll_soon() {
+    UI_TIMER.with(|slot| {
+        if let Some(timer) = slot.get() {
+            timer.setFireDate(&NSDate::date());
+        }
+    });
+}
+
+// Enqueue the result first. A cancelled job has no receiver to wake.
+fn notify_ui<T>(sender: &mpsc::Sender<T>, value: T) {
+    if sender.send(value).is_ok() {
+        DispatchQueue::main().exec_async(poll_soon);
+    }
+}
 
 enum Route {
     Assistant(delivery::Ticket),
@@ -50,7 +78,6 @@ struct Pending {
     source: String,
     version: isize,
     preview: bool,
-    image_only: bool,
     gesture: Gesture,
     audio: AudioSources,
     target: Option<Target>,
@@ -81,7 +108,7 @@ impl Pending {
         }
         thread::spawn(move || {
             autoreleasepool(|_| {
-                let _ = tx.send(capture(source, image_only, audio, rx, target_tx));
+                notify_ui(&tx, capture(source, image_only, audio, rx, target_tx));
             })
         });
         Ok(Self {
@@ -89,7 +116,6 @@ impl Pending {
             source: name,
             version,
             preview,
-            image_only,
             receiver,
             commands,
             pressed,
@@ -203,11 +229,11 @@ fn copy(
     shot: Shot,
     destination: Destination,
     version: isize,
-) -> Result<(isize, String), &'static str> {
+) -> Result<(clipboard::PasteboardWrite, String), &'static str> {
     let board = NSPasteboard::generalPasteboard();
-    let md = shot.markdown.as_deref();
+    let md = shot.markdown.as_deref().ok();
     let reference = destination.uses_paths(shot.requires_files());
-    let description = match shot.media {
+    let (written, description) = match shot.media {
         Media::Video(clip) => {
             let size = format!(
                 "{} · {:.1}s · {:.0} KB",
@@ -215,31 +241,47 @@ fn copy(
                 clip.duration.as_secs_f64(),
                 clip.bytes as f64 / 1000.
             );
-            clipboard::copy_video(&board, clip, md, version, reference)?;
+            let written = clipboard::copy_video(&board, clip, md, version, reference)?;
             let context = if md.is_some() { " + Markdown" } else { "" };
             let paths = if reference { " paths" } else { "" };
-            format!("MP4{context}{paths} · {size}")
+            (written, format!("MP4{context}{paths} · {size}"))
         }
         Media::Still(image) if reference => {
-            clipboard::copy_reference(&board, &image, md, version)?;
-            if md.is_some() {
+            let written = clipboard::copy_reference(&board, &image, md, version)?;
+            let description = if md.is_some() {
                 "PNG + Markdown paths"
             } else {
                 "PNG path"
-            }
-            .into()
+            };
+            (written, description.into())
         }
         Media::Still(image) => {
             if let Some(text) = md {
-                clipboard::copy_pair(&board, &image, text, version)?;
-                "PNG + Markdown".into()
+                let written = clipboard::copy_pair(&board, &image, text, version)?;
+                (written, "PNG + Markdown".into())
             } else {
-                clipboard::copy(&board, &image, destination, version)?;
-                "PNG only".into()
+                let written = clipboard::copy(&board, &image, destination, version)?;
+                (written, "PNG only".into())
             }
         }
     };
-    Ok((board.changeCount(), description))
+    Ok((written, description))
+}
+
+struct Delivery {
+    result: Receiver<Outcome>,
+    before_preview: Option<Retained<NSRunningApplication>>,
+}
+
+// Approval can leave the menu bar app active without a window if delivery
+// fails. Give focus back only while the preview still owns it.
+fn restore_focus(previous: Option<&NSRunningApplication>) {
+    if let Some(previous) = previous
+        && NSRunningApplication::currentApplication().isActive()
+        && !previous.isTerminated()
+    {
+        previous.activateWithOptions(NSApplicationActivationOptions::empty());
+    }
 }
 
 struct App {
@@ -247,7 +289,7 @@ struct App {
     ui: Ui,
     shortcut: Shortcut,
     pending: Option<Pending>,
-    delivery: Option<Receiver<Outcome>>,
+    delivery: Option<Delivery>,
 }
 
 impl App {
@@ -260,16 +302,20 @@ impl App {
         let menu_request = matches!(action, Some(MenuAction::Capture | MenuAction::Copy(_)));
         let shortcut = self.shortcut.pressed();
         if let Some(delivery) = &self.delivery {
-            match delivery.try_recv() {
-                Ok(Ok(message)) => self.ui.show(&message, 3),
-                Ok(Err(message)) => {
+            let outcome = match delivery.result.try_recv() {
+                Ok(result) => result,
+                Err(TryRecvError::Empty) => return,
+                Err(_) => Err("Delivery interrupted"),
+            };
+            match outcome {
+                Ok(message) => self.ui.show(&message, 3),
+                Err(message) => {
+                    restore_focus(delivery.before_preview.as_deref());
                     self.ui.show(message, 5);
                     if !Grants::current().ready() {
                         self.ui.open_setup();
                     }
                 }
-                Err(TryRecvError::Empty) => return,
-                Err(_) => self.ui.show("Delivery interrupted", 4),
             }
             self.delivery = None;
         } else if let Some(pending) = &mut self.pending {
@@ -312,12 +358,16 @@ impl App {
                 Err(message) => self.ui.show(message, 4),
             }
         } else if shortcut || menu_request {
-            if !Permission::Screen.granted() {
+            let grants = Grants::current();
+            if !grants.screen {
                 self.ui.open_setup();
                 return;
             }
             let route = match action {
                 Some(MenuAction::Copy(dest)) => Route::Manual(dest),
+                // With screen access alone, stay in the source app.
+                // A remembered assistant cannot accept an automated paste.
+                _ if !grants.accessibility => Route::Manual(Destination::OtherApps),
                 _ => recent.cloned().map_or(Route::NoAssistant, |client| {
                     Route::Assistant(delivery::Ticket::prepare(client))
                 }),
@@ -341,7 +391,6 @@ impl App {
             route,
             version,
             preview,
-            image_only,
             ..
         } = pending;
         let destination = route.destination();
@@ -349,32 +398,36 @@ impl App {
             self.ui.show("Skipped capture · Clipboard changed", 4);
             return;
         }
+        let mut before_preview = None;
         if preview {
-            let previous = NSWorkspace::sharedWorkspace().frontmostApplication();
+            before_preview = NSWorkspace::sharedWorkspace().frontmostApplication();
             let approved = self.ui.review(&shot, &source, destination);
-            if (!approved || destination.bundle().is_none())
-                && let Some(previous) = previous
-            {
-                previous.activateWithOptions(NSApplicationActivationOptions::empty());
+            self.shortcut.resume_after_modal();
+            if !approved || destination.bundle().is_none() {
+                restore_focus(before_preview.take().as_deref());
             }
             if !approved {
                 self.ui.show("Cancelled · Clipboard unchanged", 2);
                 return;
             }
         }
-        let fallback = if !image_only && shot.markdown.is_none() {
-            " · Text unavailable"
-        } else {
-            ""
+        let fallback = match &shot.markdown {
+            Err(reason) if *reason != appshots::context::Omission::ImageOnly => {
+                format!(" · {}", reason.message())
+            }
+            _ => String::new(),
         };
         let (tx, rx) = mpsc::channel();
-        self.delivery = Some(rx);
+        self.delivery = Some(Delivery {
+            result: rx,
+            before_preview,
+        });
         thread::spawn(move || {
             autoreleasepool(|_| {
-                let result = copy(shot, destination, version).and_then(|(version, description)| {
+                let result = copy(shot, destination, version).and_then(|(written, description)| {
                     if let Route::Assistant(ticket) = route {
                         ticket
-                            .paste(version)
+                            .paste(written)
                             .recv()
                             .map_err(|_| "Copied · Delivery interrupted")??;
                         Ok(format!(
@@ -392,7 +445,7 @@ impl App {
                         ))
                     }
                 });
-                let _ = tx.send(result);
+                notify_ui(&tx, result);
             })
         });
     }
@@ -454,9 +507,25 @@ fn main() {
     });
     // SAFETY: Schedule on the main run loop only. The copied block owns all UI
     // state. Track release during menu tracking as well as in the default mode.
-    unsafe {
+    let timer = unsafe {
         let timer = NSTimer::scheduledTimerWithTimeInterval_repeats_block(1. / 60., true, &tick);
         NSRunLoop::mainRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes);
-    }
+        timer
+    };
+    UI_TIMER.with(|slot| slot.set(timer).expect("one AppShots timer"));
+    // A brief overlap of the two Command keys can fit between timer ticks.
+    // On an already authorized Mac, let modifier changes wake the same poll
+    // on the main thread. Ignore the event itself. Sampling current state
+    // avoids replaying stale presses, and the timer still works without AX.
+    let monitor = if ax::trusted(false) && CGPreflightListenEventAccess() {
+        let wake = RcBlock::new(|_| poll_soon());
+        NSEvent::addGlobalMonitorForEventsMatchingMask_handler(NSEventMask::FlagsChanged, &wake)
+    } else {
+        None
+    };
     app.run();
+    if let Some(monitor) = monitor {
+        // SAFETY: This is the retained token for our one global monitor.
+        unsafe { NSEvent::removeMonitor(&monitor) }
+    }
 }

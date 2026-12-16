@@ -3,7 +3,7 @@ use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey:
 use objc2_core_graphics::{CGEventSource, CGEventSourceStateID};
 use objc2_foundation::{NSUserDefaults, ns_string};
 
-use std::time::Duration;
+use std::{sync::mpsc, time::Duration};
 
 pub const HOLD: Duration = Duration::from_millis(500);
 
@@ -37,21 +37,38 @@ impl Binding {
             .parse()
             .expect("validated shortcut choices")
     }
-    fn saved() -> Option<Self> {
-        let value =
-            NSUserDefaults::standardUserDefaults().integerForKey(ns_string!("CaptureShortcut"));
+    fn from_preference(value: isize) -> Option<Self> {
         let index = usize::try_from(value).ok()?.checked_sub(1)?;
         (index < MODIFIERS.len() * KEYS.len()).then_some(Self {
             modifiers: index / KEYS.len(),
             key: index % KEYS.len(),
         })
     }
+    fn preference(self) -> isize {
+        (1 + self.modifiers * KEYS.len() + self.key) as isize
+    }
+}
+
+struct HotKeys {
+    manager: GlobalHotKeyManager,
+    events: mpsc::Receiver<GlobalHotKeyEvent>,
+}
+
+impl HotKeys {
+    fn new() -> Result<Self, &'static str> {
+        let manager = GlobalHotKeyManager::new().map_err(|_| "Global shortcuts unavailable")?;
+        let (sender, events) = mpsc::channel();
+        // The process has one manager. Install the handler before the
+        // first registration and keep the same queue across rebindings.
+        GlobalHotKeyEvent::set_event_handler(Some(move |event| crate::notify_ui(&sender, event)));
+        Ok(Self { manager, events })
+    }
 }
 
 #[derive(Default)]
 pub struct Shortcut {
     held: bool,
-    manager: Option<GlobalHotKeyManager>,
+    hotkeys: Option<HotKeys>,
     binding: Option<Binding>,
 }
 
@@ -74,16 +91,28 @@ impl Shortcut {
     }
 
     pub fn restore(&mut self) -> Result<(), &'static str> {
-        self.change(Binding::saved())
+        // Launch-time overrides and temporary registration failures must
+        // never rewrite the user's saved shortcut.
+        let value =
+            NSUserDefaults::standardUserDefaults().integerForKey(ns_string!("CaptureShortcut"));
+        self.register(Binding::from_preference(value))
     }
 
     pub fn change(&mut self, next: Option<Binding>) -> Result<(), &'static str> {
+        self.register(next)?;
+        NSUserDefaults::standardUserDefaults().setInteger_forKey(
+            next.map_or(0, Binding::preference),
+            ns_string!("CaptureShortcut"),
+        );
+        Ok(())
+    }
+
+    fn register(&mut self, next: Option<Binding>) -> Result<(), &'static str> {
         if next != self.binding {
-            if self.manager.is_none() {
-                self.manager =
-                    Some(GlobalHotKeyManager::new().map_err(|_| "Global shortcuts unavailable")?);
+            if self.hotkeys.is_none() {
+                self.hotkeys = Some(HotKeys::new()?);
             }
-            let manager = self.manager.as_ref().unwrap();
+            let manager = &self.hotkeys.as_ref().unwrap().manager;
             if let Some(new) = next {
                 manager
                     .register(new.hotkey())
@@ -100,16 +129,13 @@ impl Shortcut {
             self.binding = next;
             self.held = false;
         }
-        let index = next.map_or(0, |b| 1 + b.modifiers * KEYS.len() + b.key);
-        NSUserDefaults::standardUserDefaults()
-            .setInteger_forKey(index as isize, ns_string!("CaptureShortcut"));
         Ok(())
     }
 
     pub fn pressed(&mut self) -> bool {
         if let Some(binding) = self.binding {
             let mut fired = false;
-            for event in GlobalHotKeyEvent::receiver().try_iter() {
+            while let Ok(event) = self.hotkeys.as_ref().unwrap().events.try_recv() {
                 if event.id == binding.hotkey().id() {
                     fired |= self.edge(event.state == HotKeyState::Pressed);
                 }
@@ -118,6 +144,13 @@ impl Shortcut {
         }
         let flags = CGEventSource::flags_state(CGEventSourceStateID::CombinedSessionState);
         self.update(flags.bits())
+    }
+
+    /// A modal alert runs the event loop while our normal poll is suspended.
+    /// Drain presses from that interval, preserving the final held state so a
+    /// key still down when the alert closes cannot start a second capture.
+    pub fn resume_after_modal(&mut self) {
+        self.pressed();
     }
 
     fn update(&mut self, flags: u64) -> bool {
@@ -177,8 +210,26 @@ fn all_shortcut_choices_are_unique() {
     let mut ids = std::collections::HashSet::new();
     for modifiers in 0..MODIFIERS.len() {
         for key in 0..KEYS.len() {
-            assert!(ids.insert(Binding { modifiers, key }.hotkey().id()));
+            let binding = Binding { modifiers, key };
+            assert!(ids.insert(binding.hotkey().id()));
+            assert_eq!(
+                Binding::from_preference(binding.preference()),
+                Some(binding)
+            );
         }
+    }
+}
+
+#[test]
+fn default_and_invalid_preferences_use_the_command_chord() {
+    for value in [
+        isize::MIN,
+        -1,
+        0,
+        (MODIFIERS.len() * KEYS.len() + 1) as isize,
+        isize::MAX,
+    ] {
+        assert_eq!(Binding::from_preference(value), None);
     }
 }
 

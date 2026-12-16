@@ -24,6 +24,15 @@ or **Copy Window Paths** for a local terminal agent. Antigravity receives
 file paths for paired captures. If AppShots can’t identify a safe destination,
 it leaves the capture on the clipboard.
 
+For a terminal agent, paste the path line into its prompt. The agent needs
+permission to read local files. [Tested clients](COMPATIBILITY.md#tested-destinations)
+include Codex CLI, Claude Code, Antigravity CLI and Pi with an image-capable model.
+
+When an app exposes no readable text, AppShots shares the image or video
+alone and explains why in the preview. If the first Firefox capture misses
+a selection, cancel the preview, click outside the field, select the text
+again and repeat the shortcut.
+
 ## Build on macOS
 
 This is a source release. You’ll need macOS 14.4 or later, a recent stable
@@ -37,7 +46,8 @@ sh run.sh
 ```
 
 The script signs and launches `target/AppShots.app`. Follow **Setup & Repair**
-to allow Screen Recording and Accessibility. Microphone access is optional.
+to allow Screen Recording and Accessibility. With only Screen Recording,
+you can copy a window manually. Microphone access is optional.
 See [signing and upgrades](spec.md#local-upgrades) if you have multiple identities.
 
 ## Before sharing
