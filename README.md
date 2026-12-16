@@ -6,11 +6,15 @@
 Python server, splits a Ghostty window and runs three real curl requests.
 AppShots records both panes together so reviewers can match each response
 to the server log. The test checks all three status codes, including the
-two expected errors.
+two expected errors. AppShots itself is a **kernel-enforced offline** macOS
+app—the macOS Seatbelt sandbox blocks all network sockets, DNS, and
+subprocesses before AppKit loads, and its core policy and redaction logic
+is formally verified in Lean 4 ([verification strategy & caveats](SECURITY.md)).
 
 [Watch the full-resolution MP4](assets/ghostty-http.mp4) ·
 [Run the demo on macOS](CLI.md#reproduce-the-demo) ·
-[See the test](tests/fixtures/ghostty_http.py)
+[See the test](tests/fixtures/ghostty_http.py) ·
+[Offline verification & caveats](SECURITY.md)
 
 ## Give a coding agent one window
 
@@ -96,4 +100,4 @@ AppShots runs locally. It cleans up temporary capture files older than 24 hours
 on launch or the next file capture. Clipboard managers and receiving apps may
 keep their own copies.
 
-[Compatibility and testing](COMPATIBILITY.md) · [How it works](spec.md) · [MIT license](LICENSE)
+[Offline security & Lean 4 proofs](SECURITY.md) · [Compatibility and testing](COMPATIBILITY.md) · [How it works](spec.md) · [MIT license](LICENSE)

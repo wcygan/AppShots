@@ -1,0 +1,13 @@
+[package]
+name = "appshots-sandbox"
+version = "0.5.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[features]
+verify-probe = []
+
+[dependencies]
+appshots-core = { path = "../appshots-core" }
+libc = "0.2"

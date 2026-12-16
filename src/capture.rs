@@ -126,11 +126,36 @@ impl Target {
             .map_or(self.frame, |window| window.frame)
     }
 
+    pub(crate) fn core_rect(frame: [f64; 4]) -> Option<appshots_core::window::Rect> {
+        let scale = |v: f64| -> Option<i64> {
+            let scaled = (v * 10.0).round();
+            (scaled.is_finite() && scaled >= i64::MIN as f64 && scaled <= i64::MAX as f64)
+                .then_some(scaled as i64)
+        };
+        Some(appshots_core::window::Rect {
+            x: scale(frame[0])?,
+            y: scale(frame[1])?,
+            w: scale(frame[2])?,
+            h: scale(frame[3])?,
+        })
+    }
+
+    pub(crate) fn to_window_info(&self) -> Option<appshots_core::window::WindowInfo> {
+        Some(appshots_core::window::WindowInfo {
+            pid: self.pid,
+            id: self.id,
+            frame: Self::core_rect(self.frame)?,
+            title: self
+                .title
+                .as_deref()
+                .map_or_else(Vec::new, |t| t.as_bytes().to_vec()),
+            has_title: self.title.is_some(),
+        })
+    }
+
     pub(crate) fn is_document(&self) -> bool {
-        let [_, _, width, height] = self.frame;
-        // TextEdit can put an untitled 53 × 48 selection badge above the
-        // document at layer zero. An exact AX match still takes priority.
-        document_size(width, height) && (width > 64. || height > 64. || self.title.is_some())
+        Self::core_rect(self.frame)
+            .is_some_and(|rect| appshots_core::window::is_document_rect(rect, self.title.is_some()))
     }
 
     pub(crate) fn windows(pid: i32) -> Option<Vec<Self>> {
@@ -314,8 +339,10 @@ fn screenshot(
     }
 }
 
+#[cfg(test)]
 fn document_size(width: f64, height: f64) -> bool {
-    width > 40. && height > 40. && width < height * 16.
+    Target::core_rect([0., 0., width, height])
+        .is_some_and(|r| appshots_core::window::document_size(r.w, r.h))
 }
 
 #[test]

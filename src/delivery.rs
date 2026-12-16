@@ -316,29 +316,55 @@ impl Recipient {
         // Only an opt-in diagnostic needs to inspect an empty draft.
         // Always check focus and clipboard ownership again after this.
         check_draft()?;
-        if let Some(item) = &paste_item
-            && item.flag("AXEnabled") != Some(true)
-        {
-            return Err(DISABLED);
-        }
-        if !unique_instance(client)
-            || app.element("AXFocusedWindow").as_ref() != Some(window)
-            || app.element("AXFocusedUIElement").as_ref() != Some(editor)
-            || editor.flag("AXFocused") != Some(true)
-            || frontmost(destination) != Some(pid)
-            || !released()
-            || Instant::now() >= deadline
-        {
+        if Instant::now() >= deadline {
             return Err(LOST_FOCUS);
         }
-        pending.check(&board)?;
-        if let Some(item) = paste_item {
-            return item
-                .press()
-                .then_some(())
-                .ok_or("Copied · Paste request failed");
+        let snapshot = appshots_core::delivery::DeliverySnapshot {
+            destination,
+            target_pid: pid,
+            expected_clipboard_version: pending.write.version(),
+            current_clipboard_version: board.changeCount(),
+            initial_input_counts: pending.activity,
+            current_input_counts: input_counts(),
+            unique_instance: unique_instance(client),
+            frontmost_matches: frontmost(destination) == Some(pid),
+            window_matches: app.element("AXFocusedWindow").as_ref() == Some(window),
+            editor_focused: app.element("AXFocusedUIElement").as_ref() == Some(editor)
+                && editor.flag("AXFocused") == Some(true),
+            identity_unchanged: self.unchanged(destination, deadline),
+            composer_matches: 1,
+            has_protected_ancestor: false,
+            modifiers_released: released(),
+            paste_menu_enabled: paste_item
+                .as_ref()
+                .map(|item| item.flag("AXEnabled") == Some(true)),
+            preview_required: false,
+            preview_approved: true,
+        };
+        let (_next_state, decision) = appshots_core::delivery::decide_paste(
+            appshots_core::delivery::DeliveryState::ReadyToPaste,
+            &snapshot,
+        );
+        match decision {
+            Ok(appshots_core::effect::Effect::RequestPaste {
+                target_pid,
+                use_menu_press,
+            }) => {
+                if use_menu_press && let Some(item) = paste_item {
+                    item.press()
+                        .then_some(())
+                        .ok_or("Copied · Paste request failed")
+                } else {
+                    paste(target_pid)
+                }
+            }
+            Ok(_) => Err(LOST_FOCUS),
+            Err(appshots_core::delivery::DeliveryError::ClipboardChanged) => Err(CHANGED),
+            Err(appshots_core::delivery::DeliveryError::UserInputDetected) => Err(INTERRUPTED),
+            Err(appshots_core::delivery::DeliveryError::PasteMenuDisabled) => Err(DISABLED),
+            Err(appshots_core::delivery::DeliveryError::ModifiersHeld) => Err(HELD),
+            Err(_) => Err(LOST_FOCUS),
         }
-        paste(pid)
     }
 }
 

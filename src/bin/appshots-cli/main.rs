@@ -122,6 +122,7 @@ enum Recording {
 }
 
 fn call(path: PathBuf, request: Request) -> Result<Value> {
+    let path = std::fs::canonicalize(&path).unwrap_or(path);
     let mut socket = UnixStream::connect(path).map_err(|err| match err.kind() {
         std::io::ErrorKind::PermissionDenied => "session_access_denied",
         _ => "session_unavailable",
@@ -187,6 +188,10 @@ fn response(result: Result<Value>) -> Value {
 }
 
 fn main() -> ExitCode {
+    if appshots_sandbox::enter_cli().is_err() {
+        let _ = writeln!(std::io::stdout(), "{}", json!({"error": "sandbox_failed"}));
+        return ExitCode::FAILURE;
+    }
     let value = response(run(Cli::parse()));
     if writeln!(std::io::stdout(), "{value}").is_err() || value.get("error").is_some() {
         ExitCode::FAILURE

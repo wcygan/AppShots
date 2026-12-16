@@ -4,7 +4,7 @@ use super::{
     Attributes, CONTEXT, Editor, Element, NOT_FOUND, WEB_LINES, WEB_RADIUS, range_reply,
     range_value, slice,
 };
-use crate::ax::{AXValueCreate, WEB_MASKS};
+use crate::ax::AXValueCreate;
 use objc2_core_foundation::{CFArray, CFAttributedString, CFNumber, CFRange, CFRetained, CFString};
 use std::{
     ops::Range,
@@ -27,8 +27,7 @@ pub(crate) enum TextView {
 const SHORT_FIELD: isize = 64;
 
 fn masked_prefix(text: &str) -> bool {
-    let mut chars = text.chars();
-    matches!(chars.next(), Some(first) if WEB_MASKS.contains(&first) && chars.all(|ch| ch == first))
+    appshots_core::context::is_masked_prefix(text.as_bytes())
 }
 
 impl Element {

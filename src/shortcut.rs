@@ -1,4 +1,6 @@
-use appshots::video::{Command, LIMIT};
+use appshots::video::Command;
+#[cfg(test)]
+use appshots::video::LIMIT;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
 use objc2_core_graphics::{CGEventSource, CGEventSourceStateID};
 use objc2_foundation::{NSUserDefaults, ns_string};
@@ -174,6 +176,26 @@ pub enum Gesture {
 }
 
 impl Gesture {
+    fn to_core(&self) -> appshots_core::policy::GestureState {
+        match self {
+            Self::Pressed => appshots_core::policy::GestureState::Pressed,
+            Self::Recording => appshots_core::policy::GestureState::Recording,
+            Self::Capped => appshots_core::policy::GestureState::Capped,
+            Self::Cancelled => appshots_core::policy::GestureState::Cancelled,
+            Self::Done => appshots_core::policy::GestureState::Done,
+        }
+    }
+
+    fn from_core(state: appshots_core::policy::GestureState) -> Self {
+        match state {
+            appshots_core::policy::GestureState::Pressed => Self::Pressed,
+            appshots_core::policy::GestureState::Recording => Self::Recording,
+            appshots_core::policy::GestureState::Capped => Self::Capped,
+            appshots_core::policy::GestureState::Cancelled => Self::Cancelled,
+            appshots_core::policy::GestureState::Done => Self::Done,
+        }
+    }
+
     pub fn update(
         &mut self,
         elapsed: Duration,
@@ -181,27 +203,17 @@ impl Gesture {
         pressed: bool,
         escape: bool,
     ) -> Option<Command> {
-        let action = match self {
-            Self::Done | Self::Cancelled => return None,
-            _ if escape => Command::Cancel,
-            Self::Capped if !held => {
-                *self = Self::Done;
-                return None;
-            }
-            Self::Pressed if !held => Command::Still,
-            Self::Pressed if elapsed >= HOLD => Command::Record,
-            // A fresh edge can arrive with its release in one Carbon poll.
-            // Releasing the original chord never stops a recording.
-            Self::Recording if pressed || elapsed >= HOLD + LIMIT => Command::Stop,
-            _ => return None,
-        };
-        *self = match action {
-            Command::Record => Self::Recording,
-            Command::Stop if held && !pressed => Self::Capped,
-            Command::Cancel => Self::Cancelled,
-            _ => Self::Done,
-        };
-        Some(action)
+        let elapsed_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
+        let (next, action) =
+            appshots_core::policy::step_gesture(self.to_core(), elapsed_ms, held, pressed, escape);
+        *self = Self::from_core(next);
+        match action {
+            appshots_core::policy::GestureAction::None => None,
+            appshots_core::policy::GestureAction::Still => Some(Command::Still),
+            appshots_core::policy::GestureAction::Record => Some(Command::Record),
+            appshots_core::policy::GestureAction::Stop => Some(Command::Stop),
+            appshots_core::policy::GestureAction::Cancel => Some(Command::Cancel),
+        }
     }
 }
 

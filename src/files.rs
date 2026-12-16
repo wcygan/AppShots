@@ -57,21 +57,38 @@ fn sweep(root: &Path, now: SystemTime) -> SystemTime {
 }
 
 // Only remove matching attachment files. DirEntry::metadata does not follow
-// symlinks. Leave unrelated files and nonempty directories alone.
+// symlinks. Delegate the expiry decision to the formally verified core.
 fn expire(entry: fs::DirEntry, now: SystemTime) -> io::Result<Option<SystemTime>> {
     let name = entry.file_name();
-    if !name.as_encoded_bytes().starts_with(b"AppShot-") || Path::new(&name).extension().is_some() {
-        return Ok(None);
-    }
     let meta = entry.metadata()?;
-    if !meta.is_dir() {
-        return Ok(None);
-    }
-    let Some(expires) = meta.modified()?.checked_add(RETENTION) else {
-        return Ok(None);
+    let modified = meta.modified()?;
+    let modified_secs = modified
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let now_secs = now
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let info = appshots_core::artifact::DirEntryInfo {
+        name: name.as_encoded_bytes().to_vec(),
+        is_dir: meta.is_dir(),
+        is_symlink: meta.file_type().is_symlink(),
+        modified_secs,
     };
-    if expires > now {
-        return Ok(Some(expires));
+    match appshots_core::artifact::decide_entry_expiry(&info, now_secs, RETENTION.as_secs()) {
+        appshots_core::artifact::ExpiryDecision::Ignore => return Ok(None),
+        appshots_core::artifact::ExpiryDecision::KeepUntil(_) => {
+            return Ok(modified.checked_add(RETENTION));
+        }
+        appshots_core::artifact::ExpiryDecision::Delete => {
+            // Preserve sub-second boundary precision against `now`.
+            if let Some(exact_expires) = modified.checked_add(RETENTION)
+                && exact_expires > now
+            {
+                return Ok(Some(exact_expires));
+            }
+        }
     }
     let dir = entry.path();
     let base = dir.join(name);

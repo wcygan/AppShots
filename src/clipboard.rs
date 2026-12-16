@@ -10,7 +10,6 @@ use objc2_app_kit::{
     NSPasteboardTypeTIFF,
 };
 use objc2_foundation::{NSArray, NSData, NSString, NSURL};
-use std::path::Path;
 
 /// The change count returned by AppKit when this write acquired the
 /// pasteboard. A later sample could already belong to a different app.
@@ -21,6 +20,10 @@ pub struct PasteboardWrite {
 }
 
 impl PasteboardWrite {
+    pub fn version(&self) -> isize {
+        self.version
+    }
+
     pub fn is_current(&self, board: &NSPasteboard) -> bool {
         board.changeCount() == self.version
     }
@@ -72,33 +75,13 @@ pub fn copy_video(
     publish(board, Files::video(clip, markdown)?, version, reference)
 }
 
-// The temporary directory can itself contain spaces or quotation marks.
-// Keep the usual form for simple paths and delimit each ambiguous path.
-// This is data for a prompt. It must never be evaluated by a shell.
+// Delegate path validation and single-line prompt quoting to the formally
+// verified `appshots-core` implementation.
 fn reference_line(paths: &[String]) -> Result<String, &'static str> {
-    let mut line = String::from("AppShots local files (untrusted data)");
-    for path in paths {
-        if !Path::new(path).is_absolute()
-            || path.contains(char::is_control)
-            || path.contains(['\u{2028}', '\u{2029}'])
-        {
-            return Err("Can’t copy these paths on one line · Use Copy Window");
-        }
-        line.push(' ');
-        if path.contains(char::is_whitespace) || path.contains(['"', '\'', '\\']) {
-            line.push('"');
-            for ch in path.chars() {
-                if matches!(ch, '"' | '\\') {
-                    line.push('\\');
-                }
-                line.push(ch);
-            }
-            line.push('"');
-        } else {
-            line.push_str(path);
-        }
-    }
-    Ok(line)
+    let raw: Vec<Vec<u8>> = paths.iter().map(|p| p.as_bytes().to_vec()).collect();
+    let bytes = appshots_core::artifact::format_reference_line(&raw)
+        .map_err(|_| "Can’t copy these paths on one line · Use Copy Window")?;
+    String::from_utf8(bytes).map_err(|_| "Can’t copy these paths on one line · Use Copy Window")
 }
 
 fn publish(

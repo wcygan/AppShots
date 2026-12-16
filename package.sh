@@ -23,7 +23,7 @@ fi
 if [ "$mode" = notarized ]; then
     : "${APPSHOTS_NOTARY_PROFILE:?Set the name of a notarytool Keychain profile}"
 fi
-cargo build --release --locked --bin appshots
+cargo build --release --locked --workspace --bins
 out="$CARGO_TARGET_DIR/packages"
 mkdir -p "$out"
 stage=$(mktemp -d "$out/.build.XXXXXX")
@@ -32,11 +32,14 @@ app="$stage/AppShots.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp assets/AppShots.icns "$app/Contents/Resources/"
 cp Info.plist "$app/Contents/Info.plist"
-install -m 755 "$CARGO_TARGET_DIR/release/appshots" "$app/Contents/MacOS/AppShots"
+install -m 755 "$CARGO_TARGET_DIR/release/appshots-launcher" "$app/Contents/MacOS/AppShots"
+install -m 755 "$CARGO_TARGET_DIR/release/appshots" "$app/Contents/MacOS/AppShotsWorker"
 timestamp=--timestamp=none
 if [ "$mode" = notarized ]; then timestamp=--timestamp; fi
+codesign --force --entitlements AppShots.entitlements --options runtime "$timestamp" --identifier "dev.wcygan.AppShots" --sign "$identity" "$app/Contents/MacOS/AppShotsWorker"
 codesign --force --entitlements AppShots.entitlements --options runtime "$timestamp" --sign "$identity" "$app"
 codesign --verify --strict --deep -R='anchor apple generic and identifier "dev.wcygan.AppShots"' "$app"
+sh scripts/audit-binary.sh "$app" "$CARGO_TARGET_DIR/release/appshots-cli"
 if [ "$mode" = notarized ]; then
     ditto -c -k --keepParent "$app" "$stage/submission.zip"
     xcrun notarytool submit "$stage/submission.zip" --keychain-profile "$APPSHOTS_NOTARY_PROFILE" --wait
