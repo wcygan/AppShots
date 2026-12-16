@@ -1,10 +1,13 @@
 //! A single setup window shared by startup, the camera menu and failed captures.
+mod drag;
 use super::Actions;
 use crate::permissions::{Grants, Permission};
+use appshots::capture::Target;
+use drag::AppTile;
 use objc2::{
     MainThreadMarker, MainThreadOnly,
     rc::Retained,
-    runtime::{AnyObject, Sel},
+    runtime::{AnyObject, ProtocolObject, Sel},
     sel,
 };
 use objc2_app_kit::*;
@@ -47,7 +50,7 @@ pub(super) fn repair(mtm: MainThreadMarker, permission: Permission) {
     if !permission.reset_if_missing() {
         let error = NSAlert::new(mtm);
         error.setMessageText(ns_string!("macOS couldn’t reset this permission"));
-        error.setInformativeText(ns_string!("Remove the old AppShots entry with the minus button in System Settings, then add the current AppShots.app."));
+        error.setInformativeText(ns_string!("Remove the old AppShots entry with the minus button in System Settings, then drag AppShots from the setup window into the list."));
         error.addButtonWithTitle(ns_string!("Open Settings"));
         error.runModal();
     }
@@ -70,6 +73,16 @@ pub(super) fn relaunch(mtm: MainThreadMarker) {
     }
 }
 
+const WIDTH: f64 = 460.;
+const HEIGHT: f64 = 296.;
+const EXTRA: f64 = 88.;
+
+fn desktop_behavior() -> NSWindowCollectionBehavior {
+    NSWindowCollectionBehavior::Managed
+        | NSWindowCollectionBehavior::FullScreenPrimary
+        | NSWindowCollectionBehavior::FullScreenDisallowsTiling
+}
+
 pub(super) struct Setup {
     window: Retained<NSWindow>,
     heading: Retained<NSTextField>,
@@ -77,6 +90,7 @@ pub(super) struct Setup {
     screen: Row,
     accessibility: Row,
     relaunch: Retained<NSButton>,
+    helper: Option<(Retained<AppTile>, Retained<NSButton>)>,
     last_check: Cell<Instant>,
     last_state: Cell<Option<Grants>>,
 }
@@ -88,7 +102,7 @@ impl Setup {
         let window = unsafe {
             let window = NSWindow::initWithContentRect_styleMask_backing_defer(
                 NSWindow::alloc(mtm),
-                rect(0., 0., 510., 296.),
+                rect(0., 0., WIDTH, HEIGHT),
                 NSWindowStyleMask::Titled | NSWindowStyleMask::Closable,
                 NSBackingStoreType::Buffered,
                 false,
@@ -97,17 +111,23 @@ impl Setup {
             window
         };
         window.setTitle(ns_string!("AppShots"));
+        window.setDelegate(Some(ProtocolObject::from_ref(actions)));
+        // Remain a desktop window even when floating beside System Settings.
+        window.setCollectionBehavior(desktop_behavior());
         window.center();
         let view = window.contentView().unwrap();
-        let heading = label(&view, "", 24., 240., 22., true);
-        let hint = label(&view, "", 24., 216., 13., false);
+        let rows = NSView::initWithFrame(NSView::alloc(mtm), view.bounds());
+        rows.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinYMargin);
+        view.addSubview(&rows);
+        let heading = label(&rows, "", 24., 240., 22., true);
+        let hint = label(&rows, "", 24., 216., 13., false);
         for y in [198., 130., 62.] {
-            let rule = NSBox::initWithFrame(NSBox::alloc(mtm), rect(24., y, 462., 1.));
+            let rule = NSBox::initWithFrame(NSBox::alloc(mtm), rect(24., y, WIDTH - 48., 1.));
             rule.setBoxType(NSBoxType::Separator);
-            view.addSubview(&rule);
+            rows.addSubview(&rule);
         }
-        let screen = Row::new(&view, actions, Permission::Screen, 164.);
-        let accessibility = Row::new(&view, actions, Permission::Accessibility, 96.);
+        let screen = Row::new(&rows, actions, Permission::Screen, 164.);
+        let accessibility = Row::new(&rows, actions, Permission::Accessibility, 96.);
         let relaunch = button(
             &view,
             "Relaunch AppShots",
@@ -115,12 +135,22 @@ impl Setup {
             sel!(relaunchApp:),
             rect(18., 14., 154., 32.),
         );
+        let helper = AppTile::new(&view, rect(24., 62., WIDTH - 48., 72.)).map(|tile| {
+            let reveal = button(
+                &view,
+                "Show in Finder",
+                &tile,
+                sel!(revealApp:),
+                rect(181., 14., 128., 32.),
+            );
+            (tile, reveal)
+        });
         let done = button(
             &view,
             "Done",
             &window,
             sel!(performClose:),
-            rect(395., 14., 97., 32.),
+            rect(WIDTH - 115., 14., 97., 32.),
         );
         done.setKeyEquivalent(ns_string!("\r"));
         Self {
@@ -130,15 +160,17 @@ impl Setup {
             screen,
             accessibility,
             relaunch,
+            helper,
             last_check: Cell::new(Instant::now()),
             last_state: Cell::new(None),
         }
     }
 
     pub(super) fn show(&self) {
+        self.stop_following();
         self.refresh(Grants::current());
-        NSApplication::sharedApplication(self.window.mtm()).activate();
         self.window.makeKeyAndOrderFront(None);
+        NSApplication::sharedApplication(self.window.mtm()).activate();
     }
 
     pub(super) fn poll(&self) {
@@ -147,7 +179,62 @@ impl Setup {
         }
         self.last_check.set(Instant::now());
         if self.window.isVisible() {
-            self.refresh(Grants::current());
+            let grants = Grants::current();
+            self.refresh(grants);
+            self.follow_settings(!grants.ready() && self.helper.is_some());
+        }
+    }
+
+    pub(super) fn stop_following(&self) {
+        if self.window.level() == NSFloatingWindowLevel {
+            self.window.setLevel(NSNormalWindowLevel);
+            self.window.setCollectionBehavior(desktop_behavior());
+        }
+    }
+
+    fn follow_settings(&self, needed: bool) {
+        // Float only while the user is working in Settings. Position once on
+        // entry so the user can still move either window freely.
+        let settings = NSWorkspace::sharedWorkspace()
+            .frontmostApplication()
+            .filter(|app| {
+                needed
+                    && app.bundleIdentifier().as_deref()
+                        == Some(ns_string!("com.apple.systempreferences"))
+            });
+        let Some(settings) = settings else {
+            self.stop_following();
+            return;
+        };
+        if self.window.level() == NSFloatingWindowLevel && self.window.isOnActiveSpace() {
+            return;
+        }
+        let Some(target) = Target::for_pid(settings.processIdentifier()) else {
+            return;
+        };
+        let bounds = target.current_bounds();
+        let screens = NSScreen::screens(self.window.mtm());
+        let frames: Vec<_> = screens.iter().map(|s| s.frame()).collect();
+        let Some(primary) = frames.first() else {
+            return;
+        };
+        let frame = appshots::indicator::display(&frames, bounds);
+        if let Some(screen) = screens.iter().find(|s| s.frame() == frame) {
+            let [x, y, w, h] = bounds;
+            let pane = rect(x, primary.size.height - y - h, w, h);
+            self.window.setFrameOrigin(beside(
+                pane,
+                screen.visibleFrame(),
+                self.window.frame().size,
+            ));
+            // Settings may already live on another desktop. Make setup visible
+            // there only while Settings is frontmost, without taking focus.
+            if !self.window.isOnActiveSpace() {
+                self.window.setCollectionBehavior(
+                    desktop_behavior() | NSWindowCollectionBehavior::CanJoinAllSpaces,
+                );
+            }
+            self.window.setLevel(NSFloatingWindowLevel);
         }
     }
 
@@ -160,17 +247,17 @@ impl Setup {
         let (title, hint) = if ready {
             (
                 "AppShots is ready",
-                "Focus an assistant, then capture any window to paste into its draft.",
+                "Focus an assistant, then capture a window to paste into its draft.",
             )
         } else if !grants.screen {
             (
                 "Set up window capture",
-                "Turn on AppShots in Screen & System Audio Recording.",
+                "Start with Screen Recording. Click Allow, then turn on AppShots.",
             )
         } else {
             (
                 "Set up auto-paste",
-                "You can already copy images. Allow Accessibility to paste into a chat.",
+                "You can copy images now. Allow Accessibility for text and paste.",
             )
         };
         set_text(&self.heading, title);
@@ -178,7 +265,48 @@ impl Setup {
         self.screen.update(grants.screen);
         self.accessibility.update(grants.accessibility);
         self.relaunch.setHidden(ready);
+        if let Some((tile, reveal)) = &self.helper {
+            tile.setHidden(ready);
+            reveal.setHidden(ready);
+            // Keep the title and rows in place while collapsing the helper.
+            let mut frame = self.window.frame();
+            let height = HEIGHT + if ready { 0. } else { EXTRA };
+            let delta = height - self.window.contentView().unwrap().frame().size.height;
+            frame.origin.y -= delta;
+            frame.size.height += delta;
+            self.window.setFrame_display(frame, true);
+        }
     }
+}
+
+fn beside(pane: NSRect, visible: NSRect, size: NSSize) -> NSPoint {
+    let left = pane.origin.x - size.width - 12.;
+    let right = pane.origin.x + pane.size.width + 12.;
+    let max_x = visible.origin.x + (visible.size.width - size.width).max(0.);
+    let max_y = visible.origin.y + (visible.size.height - size.height).max(0.);
+    // On small displays overlap the sidebar, keeping the switches exposed.
+    let x = if left >= visible.origin.x || right > max_x {
+        left
+    } else {
+        right
+    };
+    let y = pane.origin.y + (pane.size.height - size.height) / 2.;
+    NSPoint::new(
+        x.clamp(visible.origin.x, max_x),
+        y.round().clamp(visible.origin.y, max_y),
+    )
+}
+
+#[test]
+fn setup_fits_beside_settings_or_over_its_sidebar() {
+    let display = rect(-1440., 24., 1440., 850.);
+    let size = NSSize::new(WIDTH, 416.);
+    let origin = |x, y| beside(rect(x, y, 720., 600.), display, size);
+    assert_eq!(origin(-800., 50.), NSPoint::new(-1272., 142.));
+    assert_eq!(origin(-1400., 50.), NSPoint::new(-668., 142.));
+    assert_eq!(origin(-1080., 50.), NSPoint::new(-1440., 142.));
+    assert_eq!(origin(-1080., -200.).y, 24.);
+    assert_eq!(origin(-1080., 600.).y, 458.);
 }
 
 struct Row {
@@ -222,15 +350,23 @@ impl Row {
             "Allow…",
             actions,
             allow,
-            rect(401., y - 16., 91., 32.),
+            rect(WIDTH - 109., y - 16., 91., 32.),
         );
         let repair = button(
             view,
             "Repair…",
             actions,
             repair,
-            rect(319., y - 16., 82., 32.),
+            rect(WIDTH - 191., y - 16., 82., 32.),
         );
+        allow.setAccessibilityLabel(Some(&NSString::from_str(&format!(
+            "Allow {}",
+            permission.name()
+        ))));
+        repair.setAccessibilityLabel(Some(&NSString::from_str(&format!(
+            "Repair {}",
+            permission.name()
+        ))));
         repair.setBordered(false);
         repair.setToolTip(Some(ns_string!(
             "Reset a stale entry and reopen System Settings"
@@ -249,7 +385,7 @@ impl Row {
         set_text(&self.state, "✓  Allowed");
         self.state.setTextColor(Some(&NSColor::systemGreenColor()));
         self.state.setFrameOrigin(NSPoint::new(
-            486. - self.state.frame().size.width,
+            WIDTH - 24. - self.state.frame().size.width,
             self.state.frame().origin.y,
         ));
     }
@@ -294,7 +430,7 @@ fn button(
     frame: NSRect,
 ) -> Retained<NSButton> {
     // SAFETY: Each private call pairs an action with its implementing Actions
-    // or NSWindow object. Both outlive the view's buttons.
+    // object, app tile or NSWindow. All outlive the view's buttons.
     let button = unsafe {
         NSButton::buttonWithTitle_target_action(
             &NSString::from_str(title),
