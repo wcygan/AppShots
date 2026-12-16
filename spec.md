@@ -201,9 +201,19 @@ The set is limited to 16 ranges and 12 KiB of selected text. Changed,
 overlapping, incomplete or excessive sets are omitted and the context is
 marked incomplete.
 
-An app can still expose off-screen text. In Ghostty, AppShots uses the
-explicit selection and up to 20 lines from a confirmed end of scrollback.
-Between the ends it uses the selection alone.
+In Ghostty, the screenshot shows the window and the terminal text comes
+from the focused pane. AppShots keeps the explicit selection and tries to
+include the screenful of output you're looking at, up to 8 KiB. It reads
+the scroll position and dimensions twice without moving the terminal.
+When the whole buffer fits, it can include the bottom status line. With
+scrollback it estimates visible rows from the pane and history heights.
+The estimate can include off-screen text. Rapid output can outrun
+Ghostty's cached text.
+
+If the rows don't line up, the screenful exceeds the limit or the history
+exceeds 131,072 UTF-16 units, AppShots keeps up to 20 lines at a confirmed
+top or bottom. In the middle it keeps only the selection as terminal text.
+Select the relevant lines when output wraps or the scrollbar is disabled.
 
 AppShots clips scroll areas to the viewport, prefers visible rows in tables
 and outlines, suppresses redundant labels and places secondary controls last.

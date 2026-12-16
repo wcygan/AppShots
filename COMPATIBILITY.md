@@ -397,7 +397,7 @@ remain unverified.
 | VS Code 1.151.0, earlier run | Use an isolated profile with `editor.accessibilitySupport` set to `on`. Check the selected editor marker. |
 | Zed 1.30.2 | The editor exposed no usable AX text. Verified the intended document in the PNG. Expect image-only fallback on this build. |
 | Terminal 2.15 | Check the active terminal's synthetic marker and visible text. |
-| Ghostty 1.4.0 | Check the first page, a middle page and the last page with and without a selection. Include emoji before the last line. |
+| Ghostty 1.4.0 | Compare [visible rows and scrollback](#ghostty-viewport-checks) at both ends and in the middle, with and without a selection. |
 | Finder 26.4 | Use two temporary folders. Check the window title and the correct folder's filenames. |
 | GitHub Copilot 1.8.0 | Copy Window produced Markdown on New and in a populated Computer chat. Check selected text, the question and the reply. Exclude session navigation and the disk notice. |
 | T3 Code Nightly | Check the current conversation and visible answer. Navigation and off-screen history should not dominate the output. |
@@ -406,6 +406,53 @@ Run `cargo test` on a logged-in Mac for synthetic window order, overlay,
 content ordering, protected fields, shortcuts, retention, pasteboard formats
 and stale-write checks. The native test uses a private pasteboard. See
 [the spec](spec.md) for the optional T3 draft-only check.
+
+### Ghostty viewport checks
+
+On macOS 26.5.2 with a built-in 2× display, a local Rust driver exercised
+AppShots window matching, ScreenCaptureKit and Markdown extraction in an
+isolated Ghostty 1.4.0 process. Compare the numbered rows in each PNG
+with the Markdown independently. These checks bypassed the shortcut,
+clipboard and assistant delivery.
+
+1. Start with a clear history in a 100 × 34 terminal at 14 pt. Print 241
+   numbered diagnostic lines shorter than 60 characters. Put an emoji
+   on the last line and omit the final newline. Use Ghostty's `scroll_to_top`,
+   `scroll_to_row:107` and `scroll_to_bottom`. Previously the ends gave
+   20 lines and the middle gave no terminal text. The updated Markdown
+   matched rows 1–34, 108–141 and 208–241. Drag over an eight-character
+   marker including a trailing space on the sixth row. All three direct
+   selections matched. At 11 and 16 pt, the middle excerpts matched
+   42 and 24 rows. A 12-row window excluded the eight earlier lines.
+2. Repeat with a 256-line stack trace and compiler diagnostic. The final
+   34 rows preserved indentation, CJK, a combining accent and emoji.
+   Put different markers in two side-by-side panes and a second tab.
+   Switch panes and tabs. Only the focused pane's output appeared in
+   Markdown. The PNG included both visible panes.
+3. In Vim 9.1, move from the first to last page of a 150-line file.
+   Both captures included 32 file rows and the status line. LazyGit
+   0.66.3 included its bottom controls and stash section. Claude Code
+   2.1.322 was limited to the offline theme picker, where the 20-line
+   fallback retained the theme choices. No prompts were submitted.
+4. Print 120 lines that each wrap onto a second row, followed by one
+   short final line without a newline. The middle page
+   fell back to selection only or pixels alone. At the bottom, the
+   20-line fallback included three earlier line starts beyond the 17
+   visible ones. Disabling the scrollbar also left just the selection
+   or pixels. Large vertical padding can prevent a match.
+5. Emit 20 numbered lines a second and capture eight times in quick
+   succession. The last Markdown line was 2–12 lines behind the PNG
+   in one run and 2–9 in another. Pause after output settles or select
+   the exact diagnostic.
+
+Ghostty's [scroll view](https://github.com/ghostty-org/ghostty/blob/v1.4.0/macos/Sources/Ghostty/Surface%20View/SurfaceScrollView.swift#L350-L367)
+adds the same padding to the viewport and history. AppShots estimates
+row height from the logical line count and checks that the difference
+in heights and the scroll offset correspond to whole rows. This is a
+heuristic. Soft wraps, trailing blank rows, font metrics and stale text
+can defeat it. Retest when Ghostty changes scroll geometry, its
+[500 ms cache](https://github.com/ghostty-org/ghostty/blob/v1.4.0/macos/Sources/Ghostty/Surface%20View/SurfaceView_AppKit.swift#L253-L296)
+or the [Accessibility ranges](https://github.com/ghostty-org/ghostty/blob/v1.4.0/macos/Sources/Ghostty/Surface%20View/SurfaceView_AppKit.swift#L2366-L2425).
 
 ### Screenshot performance
 
@@ -800,14 +847,12 @@ wrong geometry, changed title, missing text and a stalled responder.
   exposed a navigation landmark when restored. This check did not test a
   long, virtualized transcript.
 - **Terminal 2.15 and Ghostty 1.4.0.** Both captured the current diagnostic
-  and final line after 240 earlier lines. Ghostty's [screen cache](https://github.com/ghostty-org/ghostty/blob/v1.4.0/macos/Sources/Ghostty/Surface%20View/SurfaceView_AppKit.swift#L253-L296)
-  can lag by 500 ms. Its [Accessibility implementation](https://github.com/ghostty-org/ghostty/blob/v1.4.0/macos/Sources/Ghostty/Surface%20View/SurfaceView_AppKit.swift#L2366-L2425)
+  and final line after 240 earlier lines. Ghostty's Accessibility API
   reported the whole history as visible and cut off a Unicode tail.
   The selected range pointed to unrelated lines. Four direct selections
   matched at the bottom, one page up, the top and the bottom again.
-  The scroll endpoints supply a bounded excerpt. Select text explicitly
-  between them or expect image-only fallback. Retest if Ghostty starts
-  exposing the viewport and UTF-16 offsets.
+  See [Ghostty viewport checks](#ghostty-viewport-checks) for the updated
+  scrollback behavior and remaining limits.
 - **Zed 1.30.2.** In an isolated profile, the PNG showed the saved,
   unsaved and scrolled states. The default tree exposed no editor text.
   [Experimental accessibility](https://github.com/zed-industries/zed/blob/v1.30.2/crates/zed/src/main.rs#L98-L101)
