@@ -1,7 +1,8 @@
 //! Owned macOS Accessibility wrappers. Capture reads content only from a
 //! matched source window. Destination discovery only reads control metadata.
 use objc2_core_foundation::{
-    CFArray, CFBoolean, CFDictionary, CFGetTypeID, CFRange, CFRetained, CFString, CFType, CFURL,
+    CFArray, CFBoolean, CFDictionary, CFGetTypeID, CFNumber, CFRange, CFRetained, CFString, CFType,
+    CFURL,
 };
 use std::{
     cell::Cell,
@@ -77,9 +78,9 @@ impl Requests {
         self.0.get()
     }
 
-    fn run(&self, call: impl FnOnce() -> i32) -> bool {
+    fn status(&self, call: impl FnOnce() -> i32) -> Option<i32> {
         if self.stopped() {
-            return false;
+            return None;
         }
         let status = call();
         // kAXErrorCannotComplete indicates a communication failure. An
@@ -87,7 +88,11 @@ impl Requests {
         if status == -25204 {
             self.0.set(true);
         }
-        status == 0
+        Some(status)
+    }
+
+    fn run(&self, call: impl FnOnce() -> i32) -> bool {
+        self.status(call) == Some(0)
     }
 }
 
@@ -95,11 +100,48 @@ impl Requests {
 fn communication_failure_only_stops_the_current_request() {
     let capture = Requests::default();
     let descendant = capture.clone();
-    assert!(!descendant.run(|| -25205)); // kAXErrorAttributeUnsupported
+    for unsupported in [-25205, -25208, -25213] {
+        assert_eq!(descendant.status(|| unsupported), Some(unsupported));
+        assert!(!capture.stopped());
+    }
     assert!(capture.run(|| 0));
-    assert!(!descendant.run(|| -25204)); // kAXErrorCannotComplete
-    assert!(!capture.run(|| panic!("must not send more AX messages")));
+    assert_eq!(descendant.status(|| -25204), Some(-25204)); // kAXErrorCannotComplete
+    assert!(capture.stopped());
+    assert_eq!(
+        capture.status(|| panic!("must not send more AX messages")),
+        None
+    );
     assert!(Requests::default().run(|| 0));
+}
+
+/// Result of querying a web area's text controls with a search predicate.
+pub enum FieldSearch {
+    Complete(Vec<Element>),
+    Unsupported,
+    Incomplete,
+}
+
+fn unsupported_search_status(status: Option<i32>) -> bool {
+    // kAXErrorAttributeUnsupported, kAXErrorNotImplemented,
+    // kAXErrorParameterizedAttributeUnsupported.
+    matches!(status, Some(-25205 | -25208 | -25213))
+}
+
+#[test]
+fn only_unsupported_search_statuses_allow_tree_walk_fallback() {
+    for status in [-25205, -25208, -25213] {
+        assert!(unsupported_search_status(Some(status)));
+    }
+    for status in [
+        None,
+        Some(-25200),
+        Some(-25202),
+        Some(-25204),
+        Some(-25211),
+        Some(-25212),
+    ] {
+        assert!(!unsupported_search_status(status));
+    }
 }
 
 #[derive(Clone)]
@@ -388,12 +430,57 @@ impl Element {
         self.marker_selection(deadline, false)
     }
 
+    /// Query text controls inside an `AXWebArea` without walking read-only
+    /// transcript nodes. Ask for `limit + 1` results so overflow stays
+    /// distinguishable from an exact match.
+    pub fn web_text_fields(&self, limit: usize) -> FieldSearch {
+        let Some(cap) = limit.checked_add(1).and_then(|n| isize::try_from(n).ok()) else {
+            return FieldSearch::Incomplete;
+        };
+        let keys = ["AXSearchKey", "AXResultsLimit", "AXDirection"].map(CFString::from_str);
+        let controls = CFString::from_str("AXTextFieldSearchKey");
+        let results_limit = CFNumber::new_isize(cap);
+        let next = CFString::from_str("AXDirectionNext");
+        let query = CFDictionary::from_slices(
+            &keys.each_ref().map(|k| &**k),
+            &[&*controls as &CFType, &results_limit, &next],
+        );
+        match self.parameterized_status("AXUIElementsForSearchPredicate", query.as_opaque()) {
+            Ok(value) => {
+                let Some(fields) = Children::from_value(value, &self.1) else {
+                    return FieldSearch::Incomplete;
+                };
+                if fields.len() > limit {
+                    return FieldSearch::Incomplete;
+                }
+                let mut items = Vec::with_capacity(fields.len());
+                for i in 0..fields.len() {
+                    let Some(field) = fields.get(i) else {
+                        return FieldSearch::Incomplete;
+                    };
+                    items.push(field);
+                }
+                FieldSearch::Complete(items)
+            }
+            Err(status) if unsupported_search_status(status) => FieldSearch::Unsupported,
+            Err(_) => FieldSearch::Incomplete,
+        }
+    }
+
     fn parameterized(&self, name: &str, parameter: &CFType) -> Option<CFRetained<CFType>> {
+        self.parameterized_status(name, parameter).ok()
+    }
+
+    fn parameterized_status(
+        &self,
+        name: &str,
+        parameter: &CFType,
+    ) -> Result<CFRetained<CFType>, Option<i32>> {
         let mut out = ptr::null_mut();
         // SAFETY: the AX parameter remains retained for the synchronous call.
         // Copy returns an owned CF object, checked before interpreting it.
         unsafe {
-            if !self.1.run(|| {
+            match self.1.status(|| {
                 AXUIElementCopyParameterizedAttributeValue(
                     &self.0,
                     &CFString::from_str(name),
@@ -401,9 +488,11 @@ impl Element {
                     &mut out,
                 )
             }) {
-                return None;
+                Some(0) => NonNull::new(out)
+                    .map(|ptr| CFRetained::from_raw(ptr))
+                    .ok_or(None),
+                status => Err(status),
             }
-            Some(CFRetained::from_raw(NonNull::new(out)?))
         }
     }
 
