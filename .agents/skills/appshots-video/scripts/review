@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Inspect a short AppShots recording locally without printing captured content."""
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+
+def run(args, **kwargs):
+    return subprocess.run(args, timeout=90, check=True, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, **kwargs).stdout
+
+
+def review():
+    parser = argparse.ArgumentParser(
+        description="Inspect one local AppShots MP4 using ffprobe and ffmpeg. Remove the printed private directory after review.",
+        epilog="Speech requires uv, a cached Python 3.12 environment with faster-whisper and the base.en model. "
+               "To prepare separately without media, run: uv run --no-project --python 3.12 --with faster-whisper python -c "
+               "\"from faster_whisper import WhisperModel; WhisperModel('base.en', device='cpu', compute_type='int8')\"",
+    )
+    parser.add_argument("movie", type=Path)
+    parser.add_argument("--speech", action="store_true", help="Transcribe English locally using cached weights only.")
+    args = parser.parse_args()
+    movie = args.movie.resolve()
+    if not movie.is_file() or movie.suffix.lower() != ".mp4":
+        parser.error("Select a local MP4.")
+    source = ["-protocol_whitelist", "file", "-f", "mov", "-i", str(movie)]
+    data = json.loads(run(["ffprobe", "-v", "error", *source, "-show_entries",
+                           "format=duration:stream=codec_type,codec_name,width,height,sample_rate,duration", "-of", "json"]))
+    duration = float(data["format"]["duration"])
+    if not 0 < duration <= 31 or not any(s["codec_type"] == "video" for s in data["streams"]):
+        parser.error("Expected a short AppShots video.")
+    for track in data["streams"]:
+        print(track["codec_type"], track["codec_name"], track.get("duration", "?"), "s",
+              f"{track['width']} × {track['height']}" if "width" in track else track.get("sample_rate", ""))
+    out = Path(tempfile.mkdtemp(prefix="appshots-review-"))
+    print(out)
+    ff = ["ffmpeg", "-v", "error", "-nostdin", *source]
+    # Sample uniformly in presentation time, including the tail of static windows.
+    run([*ff, "-map", "0:v:0", "-vf",
+         f"tpad=stop_mode=clone:stop_duration=1,fps={10/duration}:start_time=0,scale=640:-2,tile=2x5",
+         "-frames:v", "1", str(out / "overview.png")])
+    if not args.speech:
+        return
+    if not any(s["codec_type"] == "audio" for s in data["streams"]):
+        print("No audio track.")
+        return
+    # Pass raw samples in memory. Avoid PyAV file-decoder version differences.
+    pcm = run([*ff, "-map", "0:a:0", "-t", "31", "-ac", "1", "-ar", "16000", "-f", "f32le", "-"])
+    code = """
+import numpy as np, sys
+from faster_whisper import WhisperModel
+audio = np.frombuffer(sys.stdin.buffer.read(), dtype='<f4').copy()
+model = WhisperModel('base.en', device='cpu', compute_type='int8', local_files_only=True)
+for s in model.transcribe(audio, language='en', word_timestamps=True, condition_on_previous_text=False)[0]:
+    print(f'{s.start:.2f}–{min(s.end, len(audio)/16000):.2f}s {s.text.strip()}')
+"""
+    try:
+        transcript = run(["uv", "run", "--offline", "--no-project", "--python", "3.12",
+                          "--with", "faster-whisper", "python", "-c", code], input=pcm,
+                         env={**os.environ, "HF_HUB_OFFLINE": "1", "HF_HUB_DISABLE_TELEMETRY": "1"})
+    except (OSError, subprocess.SubprocessError):
+        raise SystemExit("Overview available. Offline transcription failed. Check the cache prerequisites in --help.")
+    (out / "speech.txt").write_bytes(transcript)
+    print("Speech transcript available." if transcript.strip() else "No speech recognized.")
+
+
+if __name__ == "__main__":
+    try:
+        review()
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError):
+        raise SystemExit("Could not decode this recording. Check the local MP4 and FFmpeg tools.")

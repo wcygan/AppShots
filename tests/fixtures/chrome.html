@@ -1,0 +1,25 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>AppShots Quartz Fixture</title>
+<style>
+  body { background: #1188cc; color: white; font: 24px system-ui; margin: 50px; }
+  input { font: 22px monospace; }
+</style>
+<h1>Indigo Lighthouse</h1>
+<p>A synthetic page for testing window context.</p>
+<main>
+  <h2>Weather readings</h2>
+  <p id="selection">Quartz on the shore</p>
+  <label>Protected <input type="password" value="NeverCopy774"></label>
+</main>
+<script>
+  function selectExample() {
+    const range = document.createRange();
+    range.selectNodeContents(document.getElementById("selection"));
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+  window.addEventListener("focus", selectExample);
+  window.addEventListener("load", selectExample);
+</script>

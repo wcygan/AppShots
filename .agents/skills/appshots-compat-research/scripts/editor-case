@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""Generate two synthetic editor windows' files and score AppShots Markdown."""
+
+import argparse
+from pathlib import Path
+import re
+import secrets
+import tempfile
+
+
+def markers(seed, side, live=False):
+    tag = f"{side}-{seed}"
+    state = "LIVE" if live else "SAVED"
+    return (
+        f"Nearby-{tag}",
+        f"  {state}-{tag} café\n\n\treturn 🦀",
+        f"Distant-{tag}",
+    )
+
+
+def create():
+    root = Path(tempfile.mkdtemp(prefix="appshots-editor-"))
+    seed = secrets.token_hex(5)
+    (root / ".case").write_text(seed, encoding="ascii")
+    for side in ("A", "B"):
+        nearby, selection, distant = markers(seed, side)
+        directory = root / side
+        directory.mkdir()
+        content = f"{nearby}\n\n{selection}\n" + "\n" * 200 + distant + "\n"
+        (directory / "Example.txt").write_text(content, encoding="utf-8")
+    print(root)
+
+
+def score(args):
+    seed = (args.case / ".case").read_text(encoding="ascii")
+    if not re.fullmatch(r"[0-9a-f]{10}", seed):
+        raise ValueError
+    nearby, expected, distant = markers(seed, args.side, args.live)
+    wrong = "B" if args.side == "A" else "A"
+    stale = markers(seed, args.side, not args.live)[1].splitlines()[0].strip()
+    # AppShots renders literal data as indented Markdown. Preserve every
+    # character after the four-space prefix, including trailing blank lines.
+    with args.markdown.open("rb") as file:
+        raw = file.read(48 * 1024 + 1)
+    if len(raw) > 48 * 1024:
+        raise SystemExit("FAIL Markdown exceeds the AppShots size budget.")
+    text = raw.decode("utf-8").replace("\r\n", "\n")
+    section = re.search(r"^## Selection\n\n((?:    [^\n]*\n)+)", text, re.M)
+    selected = "\n".join(line[4:] for line in section[1].splitlines()) if section else None
+    checks = {
+        "untrusted warning": "Untrusted captured data." in text,
+        "exact selection": selected == expected,
+        "nearby marker": nearby in text,
+        "other window excluded": f"{wrong}-{seed}" not in text,
+        "stale state excluded": stale not in text,
+    }
+    for name, ok in checks.items():
+        print("PASS" if ok else "FAIL", name)
+    print("Markdown bytes", len(raw))
+    print("Focus metadata present", "\n    Focus: " in text)
+    print("Distant marker present", distant in text)
+    print("Truncation reported", "_Context incomplete or truncated._" in text)
+    print("Unchecked by this scorer: pixels, source API support, draft and receipt.")
+    return 0 if all(checks.values()) else 1
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        epilog="No clipboard, network or UI access. Exit 1 for a mismatch, 2 for invalid input.",
+    )
+    actions = parser.add_subparsers(dest="action", required=True)
+    actions.add_parser("new", help="Print a private directory with A and B copies of Example.txt.")
+    test = actions.add_parser("score", help="Score Markdown with lines 3–5 selected, excluding the final newline.")
+    test.add_argument("case", type=Path, help="Directory printed by new")
+    test.add_argument("side", choices=["A", "B"])
+    test.add_argument("markdown", type=Path, help="Synthetic AppShots Markdown from this run")
+    test.add_argument("--live", action="store_true", help="Expect SAVED replaced with LIVE on line 3")
+    args = parser.parse_args()
+    try:
+        return create() if args.action == "new" else score(args)
+    except (OSError, ValueError):
+        parser.error("Could not read the test case or UTF-8 Markdown, or create the fixture.")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

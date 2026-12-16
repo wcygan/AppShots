@@ -1,0 +1,4 @@
+interface:
+  display_name: "AppShots Video"
+  short_description: "Review narrated AppShots clips and trace recording issues"
+  default_prompt: "Use $appshots-video to inspect the recording, match the narration to the onscreen actions, and check the paired Markdown."

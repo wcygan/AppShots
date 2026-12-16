@@ -1,0 +1,271 @@
+use appshots::video::{Command, LIMIT};
+use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
+use objc2_core_graphics::{CGEventSource, CGEventSourceStateID};
+use objc2_foundation::{NSUserDefaults, ns_string};
+
+use std::time::Duration;
+
+pub const HOLD: Duration = Duration::from_millis(500);
+
+// Device-dependent modifier bits from IOKit's IOLLEvent.h. The generic
+// Command flag alone can't distinguish the chord from a normal shortcut.
+const LEFT: u64 = 0x08;
+const RIGHT: u64 = 0x10;
+
+pub const MODIFIERS: [(&str, &str); 6] = [
+    ("⌃⌥", "control+alt"),
+    ("⌃⇧", "control+shift"),
+    ("⌥⇧", "alt+shift"),
+    ("⌥⌘", "alt+super"),
+    ("⇧⌘", "shift+super"),
+    ("⌃⌥⌘", "control+alt+super"),
+];
+pub const KEYS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Binding {
+    pub modifiers: usize,
+    pub key: usize,
+}
+
+impl Binding {
+    pub fn label(self) -> String {
+        format!("{}{}", MODIFIERS[self.modifiers].0, KEYS[self.key] as char)
+    }
+    fn hotkey(self) -> HotKey {
+        format!("{}+{}", MODIFIERS[self.modifiers].1, KEYS[self.key] as char)
+            .parse()
+            .expect("validated shortcut choices")
+    }
+    fn saved() -> Option<Self> {
+        let value =
+            NSUserDefaults::standardUserDefaults().integerForKey(ns_string!("CaptureShortcut"));
+        let index = usize::try_from(value).ok()?.checked_sub(1)?;
+        (index < MODIFIERS.len() * KEYS.len()).then_some(Self {
+            modifiers: index / KEYS.len(),
+            key: index % KEYS.len(),
+        })
+    }
+}
+
+#[derive(Default)]
+pub struct Shortcut {
+    held: bool,
+    manager: Option<GlobalHotKeyManager>,
+    binding: Option<Binding>,
+}
+
+impl Shortcut {
+    pub fn held(&self) -> bool {
+        self.held
+    }
+    pub fn escape(&self) -> bool {
+        // kVK_Escape. Query only during the capture gesture.
+        CGEventSource::key_state(CGEventSourceStateID::CombinedSessionState, 0x35)
+    }
+
+    pub fn current(&self) -> Option<Binding> {
+        self.binding
+    }
+
+    pub fn label(&self) -> String {
+        self.binding
+            .map_or_else(|| "⌘ + ⌘".to_owned(), Binding::label)
+    }
+
+    pub fn restore(&mut self) -> Result<(), &'static str> {
+        self.change(Binding::saved())
+    }
+
+    pub fn change(&mut self, next: Option<Binding>) -> Result<(), &'static str> {
+        if next != self.binding {
+            if self.manager.is_none() {
+                self.manager =
+                    Some(GlobalHotKeyManager::new().map_err(|_| "Global shortcuts unavailable")?);
+            }
+            let manager = self.manager.as_ref().unwrap();
+            if let Some(new) = next {
+                manager
+                    .register(new.hotkey())
+                    .map_err(|_| "Shortcut unavailable · Choose a different combination")?;
+            }
+            if let Some(old) = self.binding
+                && manager.unregister(old.hotkey()).is_err()
+            {
+                if let Some(new) = next {
+                    let _ = manager.unregister(new.hotkey());
+                }
+                return Err("Couldn’t release shortcut · Relaunch AppShots");
+            }
+            self.binding = next;
+            self.held = false;
+        }
+        let index = next.map_or(0, |b| 1 + b.modifiers * KEYS.len() + b.key);
+        NSUserDefaults::standardUserDefaults()
+            .setInteger_forKey(index as isize, ns_string!("CaptureShortcut"));
+        Ok(())
+    }
+
+    pub fn pressed(&mut self) -> bool {
+        if let Some(binding) = self.binding {
+            let mut fired = false;
+            for event in GlobalHotKeyEvent::receiver().try_iter() {
+                if event.id == binding.hotkey().id() {
+                    fired |= self.edge(event.state == HotKeyState::Pressed);
+                }
+            }
+            return fired;
+        }
+        let flags = CGEventSource::flags_state(CGEventSourceStateID::CombinedSessionState);
+        self.update(flags.bits())
+    }
+
+    fn update(&mut self, flags: u64) -> bool {
+        self.edge(flags & (LEFT | RIGHT) == LEFT | RIGHT)
+    }
+
+    fn edge(&mut self, down: bool) -> bool {
+        let fire = down && !self.held;
+        self.held = down;
+        fire
+    }
+}
+
+#[derive(PartialEq, Eq, Debug)]
+pub enum Gesture {
+    Pressed,
+    Recording,
+    Capped,
+    Cancelled,
+    Done,
+}
+
+impl Gesture {
+    pub fn update(
+        &mut self,
+        elapsed: Duration,
+        held: bool,
+        pressed: bool,
+        escape: bool,
+    ) -> Option<Command> {
+        let action = match self {
+            Self::Done | Self::Cancelled => return None,
+            _ if escape => Command::Cancel,
+            Self::Capped if !held => {
+                *self = Self::Done;
+                return None;
+            }
+            Self::Pressed if !held => Command::Still,
+            Self::Pressed if elapsed >= HOLD => Command::Record,
+            // A fresh edge can arrive with its release in one Carbon poll.
+            // Releasing the original chord never stops a recording.
+            Self::Recording if pressed || elapsed >= HOLD + LIMIT => Command::Stop,
+            _ => return None,
+        };
+        *self = match action {
+            Command::Record => Self::Recording,
+            Command::Stop if held && !pressed => Self::Capped,
+            Command::Cancel => Self::Cancelled,
+            _ => Self::Done,
+        };
+        Some(action)
+    }
+}
+
+#[test]
+fn all_shortcut_choices_are_unique() {
+    let mut ids = std::collections::HashSet::new();
+    for modifiers in 0..MODIFIERS.len() {
+        for key in 0..KEYS.len() {
+            assert!(ids.insert(Binding { modifiers, key }.hotkey().id()));
+        }
+    }
+}
+
+#[test]
+fn fires_once_per_chord_in_either_order() {
+    let mut keys = Shortcut::default();
+    for (a, b) in [(LEFT, RIGHT), (RIGHT, LEFT)] {
+        assert!(!keys.update(a));
+        assert!(keys.update(a | b));
+        assert!(!keys.update(a | b));
+        assert!(!keys.update(b));
+        assert!(!keys.update(0));
+    }
+}
+
+#[test]
+fn double_tapping_one_side_does_not_capture() {
+    let mut keys = Shortcut::default();
+    for flags in [LEFT, 0, LEFT, 0, RIGHT, 0, RIGHT, 0] {
+        assert!(!keys.update(flags));
+    }
+}
+
+#[test]
+fn tap_and_half_second_hold_are_mutually_exclusive() {
+    let mut tap = Gesture::Pressed;
+    assert_eq!(
+        tap.update(HOLD - Duration::from_millis(1), true, false, false),
+        None
+    );
+    assert_eq!(
+        tap.update(HOLD / 2, false, false, false),
+        Some(Command::Still)
+    );
+    assert_eq!(tap.update(HOLD, false, false, false), None);
+    let mut hold = Gesture::Pressed;
+    assert_eq!(hold.update(HOLD, true, false, false), Some(Command::Record));
+    assert_eq!(hold.update(HOLD * 2, true, false, false), None);
+    assert_eq!(hold.update(HOLD * 3, false, false, false), None);
+    assert_eq!(hold, Gesture::Recording);
+}
+
+#[test]
+fn recording_stops_on_a_new_press_even_if_already_released() {
+    for held in [true, false] {
+        let mut recording = Gesture::Recording;
+        assert_eq!(recording.update(HOLD * 2, false, false, false), None);
+        assert_eq!(
+            recording.update(HOLD * 3, held, true, false),
+            Some(Command::Stop)
+        );
+        assert_eq!(recording.update(HOLD * 4, false, false, false), None);
+        assert_eq!(recording, Gesture::Done);
+    }
+}
+
+#[test]
+fn escape_discards_recording_after_release_and_takes_precedence_over_stop() {
+    let mut recording = Gesture::Recording;
+    assert_eq!(
+        recording.update(HOLD * 2, false, true, true),
+        Some(Command::Cancel)
+    );
+    assert_eq!(recording, Gesture::Cancelled);
+}
+
+#[test]
+fn limit_stops_hands_free_and_waits_if_still_held() {
+    let mut released = Gesture::Recording;
+    assert_eq!(
+        released.update(HOLD + LIMIT, false, false, false),
+        Some(Command::Stop)
+    );
+    assert_eq!(released, Gesture::Done);
+    let mut hold = Gesture::Recording;
+    assert_eq!(
+        hold.update(HOLD + LIMIT, true, false, false),
+        Some(Command::Stop)
+    );
+    assert_eq!(hold, Gesture::Capped);
+    assert_eq!(hold.update(HOLD + LIMIT, true, false, false), None);
+    assert_eq!(
+        hold.update(HOLD + LIMIT, true, false, true),
+        Some(Command::Cancel)
+    );
+    assert_eq!(hold, Gesture::Cancelled);
+    let mut second = Gesture::Capped;
+    assert_eq!(second.update(HOLD + LIMIT, false, false, false), None);
+    assert_eq!(second, Gesture::Done);
+}

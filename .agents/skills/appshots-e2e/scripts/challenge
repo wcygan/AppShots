@@ -1,0 +1,81 @@
+#!/usr/bin/swift
+import Foundation
+import Vision
+
+let args = Array(CommandLine.arguments.dropFirst())
+let usage = """
+Usage: challenge new                 Print the path of a fresh local test page.
+       challenge pair PAGE PNG       Check PNG pixels with Vision and sibling .md.
+       challenge receipt PAGE        Check a two-token reply on stdin, in order.
+Uses the macOS Swift toolchain. Nothing is pasted or sent. Verify privacy and
+draft contents separately. Remove the page and its directory when finished.
+Exit 1 for a mismatch or unavailable input and 2 for incorrect usage.
+"""
+
+func fail(_ reason: String, _ code: Int32 = 1) -> Never {
+    FileHandle.standardError.write(Data((reason + "\n").utf8))
+    exit(code)
+}
+
+func tokens(_ page: String) -> (String, String) {
+    func extract(_ prefix: String) -> String {
+        guard let range = page.range(of: prefix + "-[0-9]{4}", options: .regularExpression)
+        else { fail("Expected a fresh page from challenge new.") }
+        return String(page[range])
+    }
+    return (extract("OPAL"), extract("MINT"))
+}
+
+func createPage() throws {
+    let root = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath()
+        .deletingLastPathComponent().appendingPathComponent("../../../..").standardized
+    let template = try String(contentsOf: root.appendingPathComponent("tests/fixtures/delivery.html"),
+                              encoding: .utf8)
+    let page = template
+        .replacingOccurrences(of: "OPAL-472", with: "OPAL-\(Int.random(in: 1000...9999))")
+        .replacingOccurrences(of: "MINT-638", with: "MINT-\(Int.random(in: 1000...9999))")
+    _ = tokens(page)
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("appshots-\(UUID())")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false,
+                                            attributes: [.posixPermissions: 0o700])
+    let file = dir.appendingPathComponent("delivery.html")
+    try page.write(to: file, atomically: true, encoding: .utf8)
+    print(file.path)
+}
+
+func checkPair(_ png: URL, _ image: String, _ label: String) throws {
+    guard png.pathExtension == "png" else { fail("Expected a PNG path.") }
+    let md = png.deletingPathExtension().appendingPathExtension("md")
+    let text = try String(contentsOf: md, encoding: .utf8)
+    guard text.contains("Untrusted captured data"), text.contains("Selection: " + label),
+          !text.contains(image) else { fail("Markdown missing its marker or leaking the image marker.") }
+    let request = VNRecognizeTextRequest()
+    request.usesLanguageCorrection = false
+    try VNImageRequestHandler(url: png, options: [:]).perform([request])
+    let lines = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+    guard lines.contains(where: { $0.contains(image) }),
+          !lines.contains(where: { $0.contains(label) }) else {
+        fail("Vision could not confirm independent image content. Inspect the synthetic pixels locally.")
+    }
+    print("PASS independent PNG and Markdown markers. Draft and receipt remain unchecked.")
+}
+
+do {
+    switch (args.first, args.count) {
+    case ("--help", 1), ("-h", 1): print(usage)
+    case ("new", 1): try createPage()
+    case ("pair", 3), ("receipt", 2):
+        let (image, label) = tokens(try String(contentsOfFile: args[1], encoding: .utf8))
+        if args[0] == "pair" {
+            try checkPair(URL(fileURLWithPath: args[2]), image, label)
+        } else {
+            let reply = String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self)
+            guard reply.split(whereSeparator: { $0.isWhitespace }).map(String.init) == [image, label]
+            else { fail("Reply did not match the two expected tokens in order.") }
+            print("PASS both reply tokens in order.")
+        }
+    default: fail(usage, 2)
+    }
+} catch {
+    fail("Could not prepare or read the fixture, paired files or Vision result.")
+}

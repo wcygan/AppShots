@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleExecutable</key>
+    <string>AppShots</string>
+    <key>CFBundleIdentifier</key>
+    <string>dev.wcygan.AppShots</string>
+    <key>CFBundleName</key>
+    <string>AppShots</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.4.0</string>
+    <key>CFBundleVersion</key>
+    <string>6</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.4</string>
+    <key>LSUIElement</key>
+    <true/>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>AppShots captures the frontmost window when you ask. Recordings can include audio from all windows of that app.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>AppShots includes your voice in window recordings when Microphone is selected in Recording Audio.</string>
+    <key>NSAccessibilityUsageDescription</key>
+    <string>AppShots reads text from the captured window and can focus and paste into your selected assistant’s draft. It never sends the message.</string>
+</dict>
+</plist>

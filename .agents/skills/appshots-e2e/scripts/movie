@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""Local, read-only checks for synthetic AppShots movies."""
+import argparse
+import array
+import json
+import math
+from pathlib import Path
+import subprocess
+
+
+def require(condition, reason):
+    if not condition:
+        raise SystemExit(reason)
+
+
+def decode(tool, *args):
+    try:
+        return subprocess.run(
+            [tool, "-v", "error", "-protocol_whitelist", "file", *args],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            check=True, timeout=20,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        raise SystemExit(f"Check {tool} installation and local movie readability.") from None
+
+
+def power(block, hz):
+    # Goertzel energy in one frequency bin, as a fraction of total signal energy.
+    c = 2 * math.cos(math.tau * hz / 12000)
+    x = y = 0
+    for v in block:
+        x, y = v + c * x - y, x
+    return 2 * (x*x + y*y - c*x*y) / len(block)
+
+
+def tones(path, expected, reject):
+    pcm = array.array("f", decode("ffmpeg", "-i", path, "-t", "30.1", "-vn",
+                                  "-ac", "1", "-ar", "12000", "-f", "f32le", "-"))
+    sequence = []
+    for start in range(0, len(pcm) - 1199, 1200):
+        block = pcm[start:start+1200]
+        energy = sum(x*x for x in block)
+        if energy < 1e-6:
+            continue
+        if reject:
+            require(power(block, reject) < energy * 0.03, "Unexpected control tone.")
+        best = max(set(expected), key=lambda freq: power(block, freq))
+        if power(block, best) > energy * 0.7 and sequence[-1:] != [best]:
+            sequence.append(best)
+    require(sequence == expected, "Decoded tone order differs from the fixture.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Check a local synthetic MP4 without pasting, submitting or using the microphone. Requires ffprobe. Tone checks use ffmpeg.")
+    parser.add_argument("movie", type=Path)
+    parser.add_argument("--marker", help="Require this synthetic marker in the sibling Markdown.")
+    parser.add_argument("--silent", action="store_true", help="Expect video alone instead of video and AAC.")
+    parser.add_argument("--tones", type=int, nargs="+", help="Expected pure tones in Hz, in order. Use segments at least 0.2 seconds long.")
+    parser.add_argument("--reject-hz", type=int, help="Control tone from an unrelated app. Use with --tones.")
+    args = parser.parse_args()
+    path = args.movie.resolve()
+    require(path.is_file() and path.suffix == ".mp4", "Expected a local MP4.")
+    require(not args.reject_hz or args.tones, "Use --reject-hz with --tones.")
+    require(not (args.silent and args.tones), "A silent clip cannot contain tones.")
+    streams = json.loads(decode("ffprobe", "-show_streams", "-of", "json", path))["streams"]
+    video = [s for s in streams if s["codec_type"] == "video"]
+    audio = [s for s in streams if s["codec_type"] == "audio"]
+    require(len(video) == 1 and video[0]["codec_name"] == "h264", "Expected one H.264 video track.")
+    v = video[0]
+    seconds = float(v["duration"])
+    require(0 < seconds <= 30.05 and v["width"] <= 1920 and v["height"] <= 1200, "Video outside size or duration limits.")
+    require(len(audio) == int(not args.silent), "Unexpected audio track count.")
+    if audio:
+        a = audio[0]
+        require((a["codec_name"], a["sample_rate"], a["channels"]) == ("aac", "48000", 1), "Expected 48 kHz mono AAC.")
+        for field in ["start_time", "duration"]:
+            require(abs(float(v[field]) - float(a[field])) <= 0.05, "Audio and video timelines differ.")
+    if args.tones:
+        tones(path, args.tones, args.reject_hz)
+    if args.marker:
+        md = path.with_suffix(".md")
+        require(md.is_file(), "Missing Markdown.")
+        text = md.read_text()
+        require(all(s in text for s in ["AppShots · video start", "Untrusted captured data", args.marker]), "Missing context or marker.")
+    print(f"PASS {v['width']} × {v['height']} · {seconds:.2f}s · {len(audio)} audio track(s). Inspect motion and client receipt separately.")
+
+
+if __name__ == "__main__":
+    main()

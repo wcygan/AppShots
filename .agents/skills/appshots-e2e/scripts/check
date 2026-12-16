@@ -1,0 +1,62 @@
+#!/bin/sh
+set -eu
+case "${1:-}" in
+    -h|--help)
+        cat <<'HELP'
+Usage: check [--rust]
+Check the existing signed AppShots bundle, grants, desktop composers and CLI
+versions. Compare target/clients.verified if present. --rust also runs Cargo
+checks and the native private-pasteboard tests. No rebuild of the app bundle,
+general clipboard write, paste or submission. Exit 1 for a failed check or
+incomplete discovery, 2 for usage errors. Version drift alone is advisory.
+HELP
+        exit 0 ;;
+    ""|--rust) ;;
+    *) echo "See check --help" >&2; exit 2 ;;
+esac
+[ "$#" -le 1 ] || exit 2
+cd "$(dirname "$0")/../../../.."
+status=0
+if [ "${1:-}" = --rust ]; then
+    cargo fmt --check || status=1
+    cargo clippy --all-targets -- -D warnings || status=1
+    cargo test || status=1
+else
+    echo "Skipped Rust checks (use --rust)."
+fi
+echo "Live capture, paste and model receipt require separate checks."
+if [ ! -d target/AppShots.app ]; then
+    echo "Missing bundle. Run sh run.sh first. Skipped grants and clients." >&2
+    exit 1
+fi
+codesign --verify --strict target/AppShots.app || status=1
+sw_vers -productVersion
+if grants=$(sh run.sh --check-permissions); then
+    printf '%s\n' "$grants"
+    for grant in Accessibility "Screen Recording"; do
+        printf '%s\n' "$grants" | grep -Fxq "$grant granted: true" || status=1
+    done
+else
+    echo "Grant check failed." >&2
+    status=1
+fi
+report=$(mktemp)
+trap 'rm -f "$report"' EXIT
+sh run.sh --check-clients > "$report" || { echo "Client discovery failed." >&2; exit 1; }
+cat "$report"
+awk -F ' [|] ' '
+    NF != 4 || $2 == "-" || $2 == "unknown" { bad=1 }
+    $4 == "composer found" { desktop++; next }
+    $4 == "version only" { cli++; next }
+    { bad=1 }
+    END { exit (bad || desktop < 4 || cli < 3) }
+' "$report" || { echo "Incomplete discovery. Check individual clients above." >&2; status=1; }
+if [ -f target/clients.verified ]; then
+    diff -u target/clients.verified "$report" || {
+        [ "$?" -eq 1 ] || status=1
+        echo "Client report changed. Recheck receipt for affected clients."
+    }
+else
+    echo "Skipped comparison. No verified client baseline."
+fi
+exit "$status"

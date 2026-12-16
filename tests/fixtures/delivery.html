@@ -1,0 +1,18 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>AppShots delivery fixture</title>
+<style>
+  body { display: grid; place-items: center; min-height: 95vh; background: #eee; }
+  canvas { max-width: 95vw; border-radius: 16px; }
+</style>
+<!-- Only the image contains the painted token. Only AX exposes its label. -->
+<canvas role="img" aria-label="Selection: MINT-638" width="620" height="260"></canvas>
+<script>
+  const panel = document.querySelector("canvas").getContext("2d");
+  panel.fillStyle = "#1172c1";
+  panel.fillRect(0, 0, 620, 260);
+  panel.fillStyle = "#fff";
+  panel.font = "bold 88px system-ui";
+  panel.textAlign = "center";
+  panel.fillText("OPAL-472", 310, 160);
+</script>
