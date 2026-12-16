@@ -27,6 +27,7 @@ enum Provider {
     Chrome,
     Firefox,
     Safari,
+    Copilot,
     Electron,
     Ghostty,
     Finder,
@@ -43,6 +44,7 @@ impl Provider {
             | "com.google.Chrome.canary" => Self::Chrome,
             "org.mozilla.firefox" => Self::Firefox,
             "com.apple.Safari" => Self::Safari,
+            "com.github.githubapp" => Self::Copilot,
             "com.mitchellh.ghostty" => Self::Ghostty,
             "com.apple.finder" => Self::Finder,
             "com.apple.Preview" => Self::Preview,
@@ -56,8 +58,12 @@ impl Provider {
         }
     }
 
-    fn browser(self) -> bool {
-        matches!(self, Self::Chrome | Self::Firefox | Self::Safari)
+    fn webkit(self) -> bool {
+        matches!(self, Self::Safari | Self::Copilot)
+    }
+
+    fn web(self) -> bool {
+        self.webkit() || matches!(self, Self::Chrome | Self::Firefox)
     }
 
     // A rich web editor exposes its paragraphs as children. A regular
@@ -66,7 +72,7 @@ impl Provider {
     fn has_paragraphs(self, children: usize) -> bool {
         match self {
             Self::Chrome | Self::Firefox => children > 0,
-            Self::Safari => children > 1,
+            Self::Safari | Self::Copilot => children > 1,
             _ => false,
         }
     }
@@ -75,10 +81,8 @@ impl Provider {
         match (self, role) {
             (Self::Chrome, "AXTextArea") => ax::TextView::Nearby,
             (Self::Firefox, "AXTextArea") => ax::TextView::Bounds(viewport),
-            (Self::Safari, "AXTextArea") => ax::TextView::Positions(viewport),
-            (_, "AXTextField" | "AXComboBox") if self.browser() => {
-                ax::TextView::SingleLine(viewport)
-            }
+            (Self::Safari | Self::Copilot, "AXTextArea") => ax::TextView::Positions(viewport),
+            (_, "AXTextField" | "AXComboBox") if self.web() => ax::TextView::SingleLine(viewport),
             _ => ax::TextView::Reported,
         }
     }
@@ -338,7 +342,7 @@ impl Tree {
         }?;
         // Only these browsers reported document-wide indices. Chromium
         // uses control-local offsets and checks fields by marker order.
-        if role == "AXWebArea" && matches!(self.provider, Provider::Firefox | Provider::Safari) {
+        if role == "AXWebArea" && (self.provider == Provider::Firefox || self.provider.webkit()) {
             node.check_masks(&text, deadline)?;
         }
         Some(text)
@@ -367,12 +371,12 @@ impl Tree {
         let editor = if self.provider == Provider::Ghostty && role == "AXTextArea" {
             node.ghostty()
         } else if role == "AXTextArea"
-            && self.provider.browser()
+            && self.provider.web()
             && node
                 .elements("AXChildren")
                 .is_some_and(|children| self.provider.has_paragraphs(children.len()))
         {
-            node.rich_editor(deadline, self.provider == Provider::Safari)
+            node.rich_editor(deadline, self.provider.webkit())
         } else {
             node.editor(deadline, self.provider.text_view(role, viewport))
         };
@@ -457,8 +461,12 @@ impl Tree {
         true
     }
 
+    fn has_content(&self) -> bool {
+        self.has_text || !self.selections.is_empty() || self.focused_text.is_some()
+    }
+
     fn markdown(mut self, app: &str, bundle: &str, title: &str) -> Option<String> {
-        if !self.has_text && self.selections.is_empty() && self.focused_text.is_none() {
+        if !self.has_content() {
             return None;
         }
         let mut out = String::from(
@@ -579,7 +587,7 @@ fn read_window(
     if window.flag("AXProtectedContent") == Some(true) {
         return Err(Protected);
     }
-    let browser = provider.browser();
+    let web = provider.web();
     let electron = provider == Provider::Electron;
     provider.initialize(app);
     // Until they initialize the document, Pages and Numbers expose an
@@ -598,6 +606,7 @@ fn read_window(
     let mut budget = MAX_NODES;
     let until = deadline - Duration::from_millis(100);
     let mut delay = Duration::from_millis(20);
+    let mut loading_page = None;
     let tree = loop {
         let mut tree = Tree {
             document: document.clone(),
@@ -614,8 +623,13 @@ fn read_window(
                 // document container. A viewer search field is unrelated.
                 if provider == Provider::IWork {
                     tree.layout_focus = Some(focused);
-                } else if !tree.preview_pdf() && (!browser || control.page.is_some()) {
-                    if (browser || electron)
+                } else if !tree.preview_pdf()
+                    && (!web || control.page.is_some())
+                    && (provider != Provider::Copilot
+                        || control.in_main
+                        || control.role == "AXWebArea")
+                {
+                    if (web || electron)
                         && control
                             .text_control
                             .is_some_and(|input| input.masked_web_text())
@@ -637,7 +651,14 @@ fn read_window(
         if Instant::now() >= until {
             return Err(Timeout);
         }
-        if !(browser || electron)
+        // Copilot's web view can exist before the chat is readable. Allow
+        // layout to finish within the original budget, never across chats.
+        if loading_page.is_some() && loading_page != tree.page {
+            return Err(Changed);
+        }
+        if provider == Provider::Copilot && !tree.has_content() && !tree.skipped_protected {
+            loading_page = tree.page;
+        } else if !(web || electron)
             || tree.page.is_some()
             || (electron && tree.focused_text.is_some())
         {

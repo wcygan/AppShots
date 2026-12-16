@@ -50,7 +50,7 @@ awk -F ' [|] ' '
     $4 == "version only" && $3 == "local paths" { cli[$1]=1; next }
     { bad=1 }
     # Optional readers such as Pi must not mask a missing required tool.
-    END { exit (bad || desktop < 4 || !cli["codex"] || !cli["claude"] || !cli["agy"]) }
+    END { exit (bad || desktop < 5 || !seen["GitHub Copilot"] || !cli["codex"] || !cli["claude"] || !cli["agy"]) }
 ' "$report" || { echo "Incomplete discovery. Check individual clients above." >&2; status=1; }
 if [ -f target/clients.verified ]; then
     diff -u target/clients.verified "$report" || {

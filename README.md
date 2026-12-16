@@ -11,9 +11,13 @@ content when available. You decide when to send.
 
 ## Capture a window
 
-1. Focus a chat in **T3 Code**, **Codex**, **Claude** or **Antigravity**.
+1. Focus a chat in **T3 Code**, **Codex**, **Claude**, **GitHub Copilot** or **Antigravity**.
 2. Switch to the window you want to share. Tap both Command keys for a screenshot.
 3. Review the draft and add your question. AppShots never presses Send.
+
+In **GitHub Copilot** (Computer → Chat), look for the image attachment
+and the `.md` filename inside the message. To share Copilot's own window
+with another assistant, use **Copy Window** and paste there manually.
 
 For a **video**, hold both keys for half a second. Release when the red border
 appears, then press both keys again to stop. **Esc** discards the recording.

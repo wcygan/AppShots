@@ -17,7 +17,7 @@ Run `sh run.sh` on macOS 14.4 or later to build, sign and restart the menu bar
 app. Finish any capture first. When switching from ad hoc signing, macOS
 may ask for Accessibility and Screen Recording once more.
 
-1. Focus your intended chat in T3 Code, Codex, Claude or Antigravity.
+1. Focus your intended chat in T3 Code, Codex, Claude, GitHub Copilot or Antigravity.
    The camera menu shows **Auto-paste** and the most recently focused
    supported app. Other apps leave that choice alone.
    If a required permission is missing at launch, **Setup & Repair…**
@@ -105,7 +105,11 @@ run off the menu thread.
 
 ### Camera menu
 
-- **T3 Code**, **Codex / ChatGPT** and **Claude** auto-paste file pairs.
+- **T3 Code**, **Codex / ChatGPT**, **Claude** and **GitHub Copilot** auto-paste file pairs.
+  In GitHub Copilot (`com.github.githubapp`), require the Message text area
+  beside Add context in the main region of a `tauri://localhost/` page.
+  Recheck the page and editor before pasting. Copilot can show the Markdown
+  filename inline in the draft.
   **Antigravity** auto-pastes local paths for pairs because the tested
   client dropped the Markdown attachment with file URLs.
 - **Copy Window** copies a pair as file URLs for manual paste.
@@ -209,6 +213,11 @@ sidebar. If the focused document exposes only an empty scroll area,
 AppShots briefly requests the application's enhanced Accessibility
 interface and restores its previous state. A selected spreadsheet cell
 is marked in its row. Only a text selection gets a Selection section.
+
+For GitHub Copilot, read the main WebKit region and skip sidebar navigation.
+Use WebKit selection and protected-field checks. If the page initially has
+no readable content, retry within the existing time and node limits.
+Keep the image-only fallback when text remains unavailable.
 
 Chrome, Firefox and Safari use the page for text and selections. AppShots
 checks both ends of each text marker range and their ancestors before
