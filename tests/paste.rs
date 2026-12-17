@@ -331,7 +331,14 @@ fn video_paste(mtm: MainThreadMarker, board: &NSPasteboard) {
     let target = Target::for_pid(std::process::id() as i32).unwrap();
     let (tx, rx) = mpsc::channel();
     let worker = std::thread::spawn(move || {
-        objc2::rc::autoreleasepool(|_| record(target, &rx, appshots::video::AudioSources::NONE))
+        objc2::rc::autoreleasepool(|_| {
+            record(
+                target,
+                &rx,
+                appshots::video::AudioSources::NONE,
+                appshots::video::RecordingOptions::default(),
+            )
+        })
     });
     let start = Instant::now();
     while start.elapsed() < Duration::from_millis(900) && !worker.is_finished() {

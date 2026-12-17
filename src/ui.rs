@@ -6,7 +6,7 @@ use crate::shortcut::Shortcut;
 use appshots::capture::Target;
 use appshots::clipboard::Destination;
 use appshots::context::Shot;
-use appshots::video::{self, AudioSources};
+use appshots::video::{self, AudioSources, RecordingLimit, RecordingOptions, RecordingQuality};
 use appshots_core::effect::SettingsPane;
 use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
@@ -30,6 +30,16 @@ pub enum MenuAction {
     Discard,
 }
 
+const LIMIT_KEY: &str = "RecordingLimitSeconds";
+const QUALITY_KEY: &str = "RecordingQuality";
+
+fn hold_video_tooltip(limit: RecordingLimit) -> String {
+    format!(
+        "Tap for a screenshot. Hold for half a second to start recording this window, then release. Press the shortcut again to stop or Esc to discard. Maximum {}.",
+        limit.limit_phrase()
+    )
+}
+
 struct MenuState {
     action: Cell<Option<MenuAction>>,
     target: Cell<Option<Destination>>,
@@ -42,6 +52,10 @@ struct MenuState {
     hold_video: Retained<NSMenuItem>,
     app_audio: Retained<NSMenuItem>,
     mic: Retained<NSMenuItem>,
+    recording_limit: Cell<RecordingLimit>,
+    limit_items: Vec<(RecordingLimit, Retained<NSMenuItem>)>,
+    recording_quality: Cell<RecordingQuality>,
+    quality_items: Vec<(RecordingQuality, Retained<NSMenuItem>)>,
 }
 
 fn target_title(grants: Grants, target: Option<Destination>) -> String {
@@ -76,6 +90,53 @@ fn a_remembered_client_does_not_override_missing_permissions() {
     grants.accessibility = true;
     assert!(target_title(grants, None).starts_with("Copy only"));
     assert_eq!(target_title(grants, client), "Auto-paste · T3 Code");
+}
+
+#[test]
+fn hold_video_tooltip_reflects_active_recording_limit() {
+    assert!(hold_video_tooltip(RecordingLimit::Seconds30).ends_with("Maximum 30 seconds."));
+    assert!(hold_video_tooltip(RecordingLimit::Minutes1).ends_with("Maximum 1 minute."));
+    assert!(hold_video_tooltip(RecordingLimit::Minutes2).ends_with("Maximum 2 minutes."));
+    assert!(hold_video_tooltip(RecordingLimit::Minutes3).ends_with("Maximum 3 minutes."));
+    assert!(hold_video_tooltip(RecordingLimit::Minutes5).ends_with("Maximum 5 minutes."));
+}
+
+#[test]
+fn recording_preferences_persist_in_user_defaults_suite() {
+    let suite = NSString::from_str(&format!("dev.wcygan.AppShots.test.{}", std::process::id()));
+    let defaults =
+        NSUserDefaults::initWithSuiteName(objc2::AnyThread::alloc(), Some(&suite)).unwrap();
+    defaults.removePersistentDomainForName(&suite);
+
+    // Unset keys fall back to defaults.
+    assert_eq!(
+        RecordingLimit::from_preference(defaults.integerForKey(&NSString::from_str(LIMIT_KEY))),
+        RecordingLimit::Seconds30
+    );
+    assert_eq!(
+        RecordingQuality::from_preference(defaults.integerForKey(&NSString::from_str(QUALITY_KEY))),
+        RecordingQuality::Standard
+    );
+
+    // Saved presets round-trip accurately.
+    defaults.setInteger_forKey(
+        RecordingLimit::Minutes3.preference(),
+        &NSString::from_str(LIMIT_KEY),
+    );
+    defaults.setInteger_forKey(
+        RecordingQuality::Compact.preference(),
+        &NSString::from_str(QUALITY_KEY),
+    );
+    assert_eq!(
+        RecordingLimit::from_preference(defaults.integerForKey(&NSString::from_str(LIMIT_KEY))),
+        RecordingLimit::Minutes3
+    );
+    assert_eq!(
+        RecordingQuality::from_preference(defaults.integerForKey(&NSString::from_str(QUALITY_KEY))),
+        RecordingQuality::Compact
+    );
+
+    defaults.removePersistentDomainForName(&suite);
 }
 
 define_class!(
@@ -154,6 +215,47 @@ define_class!(
             let enabled = sender.state() != NSControlStateValueOn;
             sender.setState(enabled.into());
             NSUserDefaults::standardUserDefaults().setBool_forKey(!enabled, key);
+        }
+
+        #[unsafe(method(selectRecordingLimit:))]
+        fn select_recording_limit(&self, sender: &NSMenuItem) {
+            let state = self.ivars();
+            let Some(selected) = state
+                .limit_items
+                .iter()
+                .find(|(_, item)| sender == &**item)
+                .map(|(preset, _)| *preset)
+            else {
+                return;
+            };
+            state.recording_limit.set(selected);
+            for (preset, item) in &state.limit_items {
+                item.setState((*preset == selected).into());
+            }
+            state
+                .hold_video
+                .setToolTip(Some(&NSString::from_str(&hold_video_tooltip(selected))));
+            NSUserDefaults::standardUserDefaults()
+                .setInteger_forKey(selected.preference(), &NSString::from_str(LIMIT_KEY));
+        }
+
+        #[unsafe(method(selectRecordingQuality:))]
+        fn select_recording_quality(&self, sender: &NSMenuItem) {
+            let state = self.ivars();
+            let Some(selected) = state
+                .quality_items
+                .iter()
+                .find(|(_, item)| sender == &**item)
+                .map(|(preset, _)| *preset)
+            else {
+                return;
+            };
+            state.recording_quality.set(selected);
+            for (preset, item) in &state.quality_items {
+                item.setState((*preset == selected).into());
+            }
+            NSUserDefaults::standardUserDefaults()
+                .setInteger_forKey(selected.preference(), &NSString::from_str(QUALITY_KEY));
         }
 
         #[unsafe(method(microphoneAccess:))]
@@ -243,6 +345,21 @@ impl Ui {
         menu.addItem(&target_item);
         menu.addItem(&NSMenuItem::separatorItem(mtm));
 
+        let defaults = NSUserDefaults::standardUserDefaults();
+        let initial_limit =
+            RecordingLimit::from_preference(defaults.integerForKey(&NSString::from_str(LIMIT_KEY)));
+        let initial_quality = RecordingQuality::from_preference(
+            defaults.integerForKey(&NSString::from_str(QUALITY_KEY)),
+        );
+        let limit_items: Vec<_> = RecordingLimit::ALL
+            .into_iter()
+            .map(|preset| (preset, NSMenuItem::new(mtm)))
+            .collect();
+        let quality_items: Vec<_> = RecordingQuality::ALL
+            .into_iter()
+            .map(|preset| (preset, NSMenuItem::new(mtm)))
+            .collect();
+
         let choices = MenuState {
             action: Cell::new(None),
             target: Cell::new(None),
@@ -255,8 +372,11 @@ impl Ui {
             hold_video: NSMenuItem::new(mtm),
             app_audio: NSMenuItem::new(mtm),
             mic: NSMenuItem::new(mtm),
+            recording_limit: Cell::new(initial_limit),
+            limit_items,
+            recording_quality: Cell::new(initial_quality),
+            quality_items,
         };
-        let defaults = NSUserDefaults::standardUserDefaults();
         let copy_item = NSMenuItem::new(mtm);
         let paths_item = NSMenuItem::new(mtm);
         let capture_item = NSMenuItem::new(mtm);
@@ -277,7 +397,9 @@ impl Ui {
             menu.addItem(&discard_item);
             let video = &actions.ivars().hold_video;
             video.setTitle(ns_string!("Hold Shortcut to Start Video"));
-            video.setToolTip(Some(ns_string!("Tap for a screenshot. Hold for half a second to start recording this window, then release. Press the shortcut again to stop or Esc to discard. Maximum 30 seconds.")));
+            video.setToolTip(Some(&NSString::from_str(&hold_video_tooltip(
+                initial_limit,
+            ))));
             video.setState((!defaults.boolForKey(ns_string!("DisableHoldVideo"))).into());
             video.setAction(Some(sel!(toggleVideo:)));
             video.setTarget(Some(&actions));
@@ -316,6 +438,31 @@ impl Ui {
                 .setTarget(Some(&actions));
             audio.setSubmenu(Some(&sources));
             menu.addItem(&audio);
+            let limits = NSMenu::new(mtm);
+            let limit_menu = NSMenuItem::new(mtm);
+            limit_menu.setTitle(ns_string!("Recording Limit"));
+            for (preset, entry) in &actions.ivars().limit_items {
+                entry.setTitle(&NSString::from_str(preset.menu_label()));
+                entry.setState((*preset == initial_limit).into());
+                entry.setAction(Some(sel!(selectRecordingLimit:)));
+                entry.setTarget(Some(&actions));
+                limits.addItem(entry);
+            }
+            limit_menu.setSubmenu(Some(&limits));
+            menu.addItem(&limit_menu);
+            let qualities = NSMenu::new(mtm);
+            let quality_menu = NSMenuItem::new(mtm);
+            quality_menu.setTitle(ns_string!("Recording Quality"));
+            for (preset, entry) in &actions.ivars().quality_items {
+                entry.setTitle(&NSString::from_str(preset.menu_label()));
+                entry.setToolTip(Some(&NSString::from_str(preset.tooltip())));
+                entry.setState((*preset == initial_quality).into());
+                entry.setAction(Some(sel!(selectRecordingQuality:)));
+                entry.setTarget(Some(&actions));
+                qualities.addItem(entry);
+            }
+            quality_menu.setSubmenu(Some(&qualities));
+            menu.addItem(&quality_menu);
             let preview = &actions.ivars().preview;
             preview.setTitle(ns_string!("Preview Before Sharing"));
             preview.setState(defaults.boolForKey(ns_string!("Preview")).into());
@@ -397,6 +544,14 @@ impl Ui {
         }
     }
 
+    pub fn recording_options(&self) -> RecordingOptions {
+        let state = self.actions.ivars();
+        RecordingOptions {
+            limit: state.recording_limit.get().duration(),
+            quality: state.recording_quality.get(),
+        }
+    }
+
     // The recording keeps the destination, audio and binding from key-down.
     // Avoid offering controls that cannot affect the active capture.
     fn recording_menu(&self, active: bool) {
@@ -430,6 +585,7 @@ impl Ui {
         &mut self,
         source: &str,
         seconds: u64,
+        limit: Duration,
         target: Option<&Target>,
         shortcut: &Shortcut,
         audio: AudioSources,
@@ -451,9 +607,11 @@ impl Ui {
         if let Some(border) = &self.indicator {
             border.update(target);
         }
-        let status = NSString::from_str(&format!(
-            "Recording {source} · 0:{seconds:02} / 0:30 · {} · Esc to discard",
-            audio.label()
+        let status = NSString::from_str(&video::format_recording_status(
+            source,
+            seconds,
+            limit,
+            audio.label(),
         ));
         self.status.setTitle(&status);
         if let Some(button) = self.item.button(mtm) {

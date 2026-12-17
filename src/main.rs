@@ -10,7 +10,7 @@ use appshots::{
     capture::{Source, Target},
     clipboard::{self, Destination},
     context::{Media, Shot},
-    video::{self, AudioSources, Command},
+    video::{self, AudioSources, Command, RecordingOptions},
 };
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
@@ -80,6 +80,7 @@ struct Pending {
     preview: bool,
     gesture: Gesture,
     audio: AudioSources,
+    recording: RecordingOptions,
     target: Option<Target>,
     resolved: Receiver<Target>,
     commands: mpsc::Sender<Command>,
@@ -95,6 +96,7 @@ impl Pending {
         preview: bool,
         allow_hold: bool,
         audio: AudioSources,
+        recording: RecordingOptions,
     ) -> Result<Self, &'static str> {
         let pressed = Instant::now();
         let version = NSPasteboard::generalPasteboard().changeCount();
@@ -108,7 +110,10 @@ impl Pending {
         }
         thread::spawn(move || {
             autoreleasepool(|_| {
-                notify_ui(&tx, capture(source, image_only, audio, rx, target_tx));
+                notify_ui(
+                    &tx,
+                    capture(source, image_only, audio, recording, rx, target_tx),
+                );
             })
         });
         Ok(Self {
@@ -121,6 +126,7 @@ impl Pending {
             pressed,
             last_second: None,
             audio,
+            recording,
             resolved,
             target: None,
             gesture: if allow_hold {
@@ -144,6 +150,7 @@ impl Pending {
         let elapsed = self.pressed.elapsed();
         if let Some(action) = self.gesture.update(
             elapsed,
+            self.recording.limit,
             shortcut.held(),
             pressed,
             discard || shortcut.escape(),
@@ -163,10 +170,7 @@ impl Pending {
             if action == Command::Stop {
                 ui.end_recording(shortcut);
                 if self.gesture == Gesture::Capped {
-                    ui.show(
-                        "30-second limit reached · Release to finish or Esc to discard",
-                        30,
-                    );
+                    ui.show(&video::format_limit_reached(self.recording.limit), 30);
                 } else {
                     ui.show("Finishing video…", 5);
                 }
@@ -186,6 +190,7 @@ impl Pending {
                 ui.recording(
                     &self.source,
                     seconds,
+                    self.recording.limit,
                     self.target.as_ref(),
                     shortcut,
                     active,
@@ -202,6 +207,7 @@ fn capture(
     source: Source,
     image_only: bool,
     audio: AudioSources,
+    recording: RecordingOptions,
     commands: Receiver<Command>,
     target: mpsc::Sender<Target>,
 ) -> Result<Shot, &'static str> {
@@ -216,7 +222,12 @@ fn capture(
         ),
         Ok(Command::Record) => {
             drop(still);
-            Media::Video(video::record(prepared.target.clone(), &commands, audio)?)
+            Media::Video(video::record(
+                prepared.target.clone(),
+                &commands,
+                audio,
+                recording,
+            )?)
         }
         _ => return Err(video::CANCELLED),
     };
@@ -378,6 +389,7 @@ impl App {
                 self.ui.previews(),
                 shortcut && !menu_request && self.ui.hold_video(),
                 self.ui.audio(),
+                self.ui.recording_options(),
             ) {
                 Ok(pending) => self.pending = Some(pending),
                 Err(message) => self.ui.show(message, 5),

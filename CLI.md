@@ -92,8 +92,9 @@ session=/tmp/appshots-EXAMPLE/control
 - For video, wait for the first frame before acting. The red outline marks
   recording. Use `record stop` to collect the result even after the automatic
   cutoff, or `record discard` with the same ID to delete it. Only one recording
-  can be pending. The limit is 1–30 seconds. Neither audio input is opened.
-  Markdown describes the start. Use the [local review helper](.agents/skills/appshots-video/SKILL.md)
+  can be pending. The limit is 1–300 seconds (`--seconds` / `--max-seconds`),
+  with `--quality standard` (default, 24 fps) or `--quality compact` (4 fps).
+  Neither audio input is opened. Markdown describes the start. Use the [local review helper](.agents/skills/appshots-video/SKILL.md)
   to inspect motion if the client cannot decode MP4.
 - Ctrl-C in the sharing terminal or `"$cli" close --session "$session"`
   ends access and removes the temporary results. Read them first. A missing
