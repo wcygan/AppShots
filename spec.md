@@ -67,9 +67,10 @@ for the next capture, even when AppShots activates the original to paste.
    The red menu bar item shows elapsed time and the selected sources.
 3. **Press the shortcut again** or choose **Stop Recording** to finish.
    **Esc** or **Discard Recording** deletes the unfinished capture and
-   leaves the clipboard unchanged. Recording stops automatically at 30
-   seconds. If the starting chord is still down at the limit, release it to
-   deliver the clip or press Esc to discard.
+   leaves the clipboard unchanged. Recording stops automatically at the
+   configured **Recording Limit** (30 seconds by default, selectable up to
+   5 minutes in the menu). If the starting chord is still down at the limit,
+   release it to deliver the clip or press Esc to discard.
 
 Only the original window's pixels and pointer movements are recorded.
 Switching focus never redirects the capture. Changing tabs inside the same
@@ -95,16 +96,18 @@ The preview starts paused. Press Play to review sound and motion.
 
 A single MP4 replaces the PNG. Any accompanying Markdown describes the
 window at the start of the gesture. It contains no audio transcript.
-ScreenCaptureKit and AVFoundation encode H.264 at up to 24 fps, bounded to
-1920 × 1200 with even dimensions and preserved proportions. The target
-average bitrate scales with area from 0.5 to 4.5 Mbit/s. Decode order
-matches presentation order. When a window stops changing, AppShots repeats
-the last frame just inside the playback interval for clients that seek
-past earlier frames. Under load a bounded queue drops late frames.
+ScreenCaptureKit and AVFoundation encode H.264 bounded to 1920 × 1200 with
+even dimensions and preserved proportions. **Recording Quality** defaults to
+**Standard (24 fps)** with a target average bitrate scaling with area from
+0.5 to 4.5 Mbit/s; **Compact (Low FPS)** encodes at 4 fps with a 0.25 to
+0.9 Mbit/s ceiling to keep multi-minute clips small while preserving crisp
+UI text. Decode order matches presentation order. When a window stops changing,
+AppShots repeats the last frame just inside the playback interval for clients
+that seek past earlier frames. Under load a bounded queue drops late frames.
 The worker aligns app and microphone samples to the video clock, leaves
 headroom for speech by reducing app sound when mixing and writes one
-48 kHz mono AAC track targeting 96 kbit/s. Capture, mixing and encoding
-run off the menu thread.
+48 kHz mono AAC track targeting 96 kbit/s in both quality presets. Capture,
+mixing and encoding run off the menu thread.
 
 ### Camera menu
 
@@ -143,8 +146,8 @@ run off the menu thread.
   digits 0–9. A failed registration keeps the current binding. If the
   saved binding is unavailable on launch, both Command keys work for
   that session. **Use Both Command Keys** restores the default. AppShots
-  remembers the shortcut, recording and audio choices, preview and
-  image setting.
+  remembers the shortcut, recording, limit, quality and audio choices,
+  preview and image setting.
 - **Launch at Login** uses macOS Service Management and is off by default.
   Keep the signed app in a stable location. If macOS requests approval,
   use **Approve Launch at Login…** to open Login Items in System Settings.
@@ -483,10 +486,11 @@ A tab or document switch in one window can change subsequent captures.
 
 A share can disable text. Video requires an explicit opt-in, always excludes
 audio and uses the red outline. Signal readiness after accepting a frame.
-Stop at the requested limit of one to thirty seconds or earlier on request.
+Stop at the requested limit of one to 300 seconds or earlier on request,
+using either the default `standard` (24 fps) or `compact` (4 fps) preset.
 A recording ID permits collecting or discarding just that clip. Markdown
-describes the initial state. Keep the menu app's audio and routing settings
-independent.
+describes the initial state. Keep the menu app's audio, limit, quality and
+routing settings independent.
 
 Verify with two overlapping, identically titled synthetic windows. Check
 independent markers, concurrent clients, permission limits, focus-independent

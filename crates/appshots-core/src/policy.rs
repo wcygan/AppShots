@@ -25,10 +25,12 @@ pub enum GestureAction {
     Cancel,
 }
 
-/// Pure transition function for tap-vs-hold capture gestures.
-pub fn step_gesture(
+/// Pure transition function for tap-vs-hold capture gestures with a
+/// configurable recording limit in milliseconds.
+pub fn step_gesture_with_limit(
     state: GestureState,
     elapsed_ms: u64,
+    limit_ms: u64,
     held: bool,
     pressed: bool,
     escape: bool,
@@ -58,7 +60,7 @@ pub fn step_gesture(
         GestureState::Recording => {
             if escape {
                 (GestureState::Cancelled, GestureAction::Cancel)
-            } else if pressed || elapsed_ms >= HOLD_MS + VIDEO_LIMIT_MS {
+            } else if pressed || elapsed_ms >= HOLD_MS.saturating_add(limit_ms) {
                 let next = if held && !pressed {
                     GestureState::Capped
                 } else {
@@ -70,6 +72,17 @@ pub fn step_gesture(
             }
         }
     }
+}
+
+/// Pure transition function for tap-vs-hold capture gestures.
+pub fn step_gesture(
+    state: GestureState,
+    elapsed_ms: u64,
+    held: bool,
+    pressed: bool,
+    escape: bool,
+) -> (GestureState, GestureAction) {
+    step_gesture_with_limit(state, elapsed_ms, VIDEO_LIMIT_MS, held, pressed, escape)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -125,6 +138,54 @@ mod tests {
         assert_eq!(
             step_gesture(GestureState::Recording, 2000, false, false, true),
             (GestureState::Cancelled, GestureAction::Cancel)
+        );
+    }
+
+    #[test]
+    fn gesture_respects_custom_recording_limit() {
+        assert_eq!(
+            step_gesture_with_limit(
+                GestureState::Recording,
+                30_500,
+                120_000,
+                false,
+                false,
+                false
+            ),
+            (GestureState::Recording, GestureAction::None)
+        );
+        assert_eq!(
+            step_gesture_with_limit(
+                GestureState::Recording,
+                120_499,
+                120_000,
+                false,
+                false,
+                false
+            ),
+            (GestureState::Recording, GestureAction::None)
+        );
+        assert_eq!(
+            step_gesture_with_limit(
+                GestureState::Recording,
+                120_500,
+                120_000,
+                true,
+                false,
+                false
+            ),
+            (GestureState::Capped, GestureAction::Stop)
+        );
+        assert_eq!(
+            step_gesture_with_limit(
+                GestureState::Recording,
+                120_500,
+                120_000,
+                false,
+                false,
+                false
+            ),
+            (GestureState::Done, GestureAction::Stop)
         );
     }
 

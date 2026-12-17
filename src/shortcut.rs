@@ -1,6 +1,6 @@
 use appshots::video::Command;
 #[cfg(test)]
-use appshots::video::LIMIT;
+use appshots::video::DEFAULT_LIMIT;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
 use objc2_core_graphics::{CGEventSource, CGEventSourceStateID};
 use objc2_foundation::{NSUserDefaults, ns_string};
@@ -199,13 +199,21 @@ impl Gesture {
     pub fn update(
         &mut self,
         elapsed: Duration,
+        limit: Duration,
         held: bool,
         pressed: bool,
         escape: bool,
     ) -> Option<Command> {
         let elapsed_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
-        let (next, action) =
-            appshots_core::policy::step_gesture(self.to_core(), elapsed_ms, held, pressed, escape);
+        let limit_ms = u64::try_from(limit.as_millis()).unwrap_or(u64::MAX);
+        let (next, action) = appshots_core::policy::step_gesture_with_limit(
+            self.to_core(),
+            elapsed_ms,
+            limit_ms,
+            held,
+            pressed,
+            escape,
+        );
         *self = Self::from_core(next);
         match action {
             appshots_core::policy::GestureAction::None => None,
@@ -269,18 +277,33 @@ fn double_tapping_one_side_does_not_capture() {
 fn tap_and_half_second_hold_are_mutually_exclusive() {
     let mut tap = Gesture::Pressed;
     assert_eq!(
-        tap.update(HOLD - Duration::from_millis(1), true, false, false),
+        tap.update(
+            HOLD - Duration::from_millis(1),
+            DEFAULT_LIMIT,
+            true,
+            false,
+            false
+        ),
         None
     );
     assert_eq!(
-        tap.update(HOLD / 2, false, false, false),
+        tap.update(HOLD / 2, DEFAULT_LIMIT, false, false, false),
         Some(Command::Still)
     );
-    assert_eq!(tap.update(HOLD, false, false, false), None);
+    assert_eq!(tap.update(HOLD, DEFAULT_LIMIT, false, false, false), None);
     let mut hold = Gesture::Pressed;
-    assert_eq!(hold.update(HOLD, true, false, false), Some(Command::Record));
-    assert_eq!(hold.update(HOLD * 2, true, false, false), None);
-    assert_eq!(hold.update(HOLD * 3, false, false, false), None);
+    assert_eq!(
+        hold.update(HOLD, DEFAULT_LIMIT, true, false, false),
+        Some(Command::Record)
+    );
+    assert_eq!(
+        hold.update(HOLD * 2, DEFAULT_LIMIT, true, false, false),
+        None
+    );
+    assert_eq!(
+        hold.update(HOLD * 3, DEFAULT_LIMIT, false, false, false),
+        None
+    );
     assert_eq!(hold, Gesture::Recording);
 }
 
@@ -288,12 +311,18 @@ fn tap_and_half_second_hold_are_mutually_exclusive() {
 fn recording_stops_on_a_new_press_even_if_already_released() {
     for held in [true, false] {
         let mut recording = Gesture::Recording;
-        assert_eq!(recording.update(HOLD * 2, false, false, false), None);
         assert_eq!(
-            recording.update(HOLD * 3, held, true, false),
+            recording.update(HOLD * 2, DEFAULT_LIMIT, false, false, false),
+            None
+        );
+        assert_eq!(
+            recording.update(HOLD * 3, DEFAULT_LIMIT, held, true, false),
             Some(Command::Stop)
         );
-        assert_eq!(recording.update(HOLD * 4, false, false, false), None);
+        assert_eq!(
+            recording.update(HOLD * 4, DEFAULT_LIMIT, false, false, false),
+            None
+        );
         assert_eq!(recording, Gesture::Done);
     }
 }
@@ -302,7 +331,7 @@ fn recording_stops_on_a_new_press_even_if_already_released() {
 fn escape_discards_recording_after_release_and_takes_precedence_over_stop() {
     let mut recording = Gesture::Recording;
     assert_eq!(
-        recording.update(HOLD * 2, false, true, true),
+        recording.update(HOLD * 2, DEFAULT_LIMIT, false, true, true),
         Some(Command::Cancel)
     );
     assert_eq!(recording, Gesture::Cancelled);
@@ -312,23 +341,55 @@ fn escape_discards_recording_after_release_and_takes_precedence_over_stop() {
 fn limit_stops_hands_free_and_waits_if_still_held() {
     let mut released = Gesture::Recording;
     assert_eq!(
-        released.update(HOLD + LIMIT, false, false, false),
+        released.update(HOLD + DEFAULT_LIMIT, DEFAULT_LIMIT, false, false, false),
         Some(Command::Stop)
     );
     assert_eq!(released, Gesture::Done);
     let mut hold = Gesture::Recording;
     assert_eq!(
-        hold.update(HOLD + LIMIT, true, false, false),
+        hold.update(HOLD + DEFAULT_LIMIT, DEFAULT_LIMIT, true, false, false),
         Some(Command::Stop)
     );
     assert_eq!(hold, Gesture::Capped);
-    assert_eq!(hold.update(HOLD + LIMIT, true, false, false), None);
     assert_eq!(
-        hold.update(HOLD + LIMIT, true, false, true),
+        hold.update(HOLD + DEFAULT_LIMIT, DEFAULT_LIMIT, true, false, false),
+        None
+    );
+    assert_eq!(
+        hold.update(HOLD + DEFAULT_LIMIT, DEFAULT_LIMIT, true, false, true),
         Some(Command::Cancel)
     );
     assert_eq!(hold, Gesture::Cancelled);
     let mut second = Gesture::Capped;
-    assert_eq!(second.update(HOLD + LIMIT, false, false, false), None);
+    assert_eq!(
+        second.update(HOLD + DEFAULT_LIMIT, DEFAULT_LIMIT, false, false, false),
+        None
+    );
     assert_eq!(second, Gesture::Done);
+}
+
+#[test]
+fn longer_configured_limit_continues_past_thirty_seconds() {
+    let two_minutes = Duration::from_secs(120);
+    let mut recording = Gesture::Recording;
+    assert_eq!(
+        recording.update(HOLD + DEFAULT_LIMIT, two_minutes, false, false, false),
+        None
+    );
+    assert_eq!(recording, Gesture::Recording);
+    assert_eq!(
+        recording.update(
+            HOLD + two_minutes - Duration::from_millis(1),
+            two_minutes,
+            false,
+            false,
+            false,
+        ),
+        None
+    );
+    assert_eq!(
+        recording.update(HOLD + two_minutes, two_minutes, false, false, false),
+        Some(Command::Stop)
+    );
+    assert_eq!(recording, Gesture::Done);
 }

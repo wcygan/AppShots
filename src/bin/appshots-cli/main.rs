@@ -2,8 +2,8 @@
 //! Session clients need no AppKit initialization or macOS capture grants.
 mod session;
 
-use appshots::{ax, capture::Source};
-use clap::{Args, Parser, Subcommand};
+use appshots::{ax, capture::Source, video};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use objc2::{MainThreadMarker, rc::Retained};
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSRunningApplication};
 use objc2_core_graphics::CGPreflightScreenCaptureAccess;
@@ -102,12 +102,38 @@ enum Request {
     Close,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum QualityArg {
+    #[default]
+    Standard,
+    Compact,
+}
+
+impl From<QualityArg> for video::RecordingQuality {
+    fn from(value: QualityArg) -> Self {
+        match value {
+            QualityArg::Standard => Self::Standard,
+            QualityArg::Compact => Self::Compact,
+        }
+    }
+}
+
 #[derive(Subcommand, Serialize, Deserialize)]
 enum Recording {
     /// Wait for the first encoded frame before returning a recording ID.
     Start {
-        #[arg(long, default_value_t = 8, value_parser=clap::value_parser!(u8).range(1..=30))]
-        seconds: u8,
+        #[arg(
+            long,
+            alias = "max-seconds",
+            default_value_t = 8,
+            value_parser = clap::value_parser!(u16).range(1..=300)
+        )]
+        seconds: u16,
+        /// Video encoding preset: standard (24 fps) or compact (4 fps).
+        #[arg(long, value_enum, default_value_t = QualityArg::Standard)]
+        #[serde(default)]
+        quality: QualityArg,
     },
     /// Finish a recording and return its MP4 and optional initial Markdown.
     Stop {
@@ -212,16 +238,85 @@ mod tests {
             "share --pid 7 --bundle test",
             "share --pid 7 --ttl 0",
             "share --pid 7 --ttl 1801",
-            "record start --seconds 31",
+            "record start --seconds 301",
+            "record start --max-seconds 301",
             "record start --seconds 0",
+            "record start --max-seconds 0",
+            "record start --quality invalid",
             "record stop",
         ] {
             assert!(
                 Cli::try_parse_from(std::iter::once("appshots-cli").chain(args.split_whitespace()))
-                    .is_err()
+                    .is_err(),
+                "expected failure for `{args}`"
             );
         }
         assert!(Cli::try_parse_from(["appshots-cli", "share", "--bundle", "test"]).is_ok());
+    }
+
+    #[test]
+    fn record_start_accepts_extended_duration_bounds_and_quality_presets() {
+        for (args, expected_seconds, expected_quality) in [
+            (
+                vec!["appshots-cli", "record", "start"],
+                8u16,
+                QualityArg::Standard,
+            ),
+            (
+                vec!["appshots-cli", "record", "start", "--seconds", "1"],
+                1u16,
+                QualityArg::Standard,
+            ),
+            (
+                vec!["appshots-cli", "record", "start", "--seconds", "300"],
+                300u16,
+                QualityArg::Standard,
+            ),
+            (
+                vec![
+                    "appshots-cli",
+                    "record",
+                    "start",
+                    "--max-seconds",
+                    "180",
+                    "--quality",
+                    "compact",
+                ],
+                180u16,
+                QualityArg::Compact,
+            ),
+            (
+                vec![
+                    "appshots-cli",
+                    "record",
+                    "start",
+                    "--seconds",
+                    "120",
+                    "--quality",
+                    "standard",
+                ],
+                120u16,
+                QualityArg::Standard,
+            ),
+        ] {
+            let cli = Cli::try_parse_from(args).unwrap();
+            let Command::Client(Request::Record(Recording::Start { seconds, quality })) =
+                cli.command
+            else {
+                panic!("expected Record::Start");
+            };
+            assert_eq!(seconds, expected_seconds);
+            assert_eq!(quality, expected_quality);
+        }
+
+        // Legacy JSON requests without `quality` default to `standard`.
+        let legacy: Request = serde_json::from_value(json!({"Record":{"Start":{"seconds":45}}}))
+            .expect("legacy payload should deserialize");
+        let Request::Record(Recording::Start { seconds, quality }) = legacy else {
+            panic!();
+        };
+        assert_eq!(seconds, 45);
+        assert_eq!(quality, QualityArg::Standard);
     }
 
     #[test]

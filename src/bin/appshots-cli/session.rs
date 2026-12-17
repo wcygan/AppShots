@@ -95,11 +95,16 @@ impl Session {
         Ok(reply)
     }
 
-    fn start(&mut self, mtm: MainThreadMarker, seconds: u8) -> Result<Value> {
+    fn start(
+        &mut self,
+        mtm: MainThreadMarker,
+        seconds: u16,
+        quality: video::RecordingQuality,
+    ) -> Result<Value> {
         if !self.allow_video {
             return Err("video_not_allowed");
         }
-        if !(1..=30).contains(&seconds) {
+        if !(1..=video::MAX_LIMIT_SECONDS).contains(&seconds) {
             return Err("invalid_duration");
         }
         if self.recording.is_some() {
@@ -116,9 +121,11 @@ impl Session {
         outline.update(Some(&prepared.target));
         let (control, commands) = mpsc::channel();
         let (ready, first) = mpsc::channel();
+        let options = video::RecordingOptions { limit, quality };
         let worker = thread::spawn(move || {
             autoreleasepool(|_| {
-                let clip = video::record_silent(prepared.target.clone(), &commands, limit, ready)?;
+                let clip =
+                    video::record_silent(prepared.target.clone(), &commands, options, ready)?;
                 Ok(prepared.finish(Media::Video(clip)))
             })
         });
@@ -136,7 +143,13 @@ impl Session {
         }
         self.recording = Some(movie);
         self.source()?;
-        Ok(json!({"id":id, "ready":true, "max_seconds":seconds, "audio":false}))
+        Ok(json!({
+            "id": id,
+            "ready": true,
+            "max_seconds": seconds,
+            "quality": quality.as_str(),
+            "audio": false
+        }))
     }
 
     fn take(&mut self, id: u64) -> Result<Movie> {
@@ -163,7 +176,9 @@ impl Session {
                     .map_err(|_| "capture_failed")?;
                 self.save(prepared.finish(Media::Still(image)))
             }
-            Request::Record(Recording::Start { seconds }) => self.start(mtm, seconds),
+            Request::Record(Recording::Start { seconds, quality }) => {
+                self.start(mtm, seconds, quality.into())
+            }
             Request::Record(Recording::Stop { id }) => {
                 let shot = self
                     .take(id)?
