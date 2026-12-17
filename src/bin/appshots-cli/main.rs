@@ -2,7 +2,7 @@
 //! Session clients need no AppKit initialization or macOS capture grants.
 mod session;
 
-use appshots::{ax, capture::Source, video};
+use appshots::{ax, capture::Source, settings, video};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use objc2::{MainThreadMarker, rc::Retained};
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSRunningApplication};
@@ -35,6 +35,8 @@ struct Cli {
 enum Command {
     /// Check this launcher's permissions without prompting.
     Doctor,
+    /// Open the AppShots Settings window to configure recording and capture preferences.
+    Settings,
     /// List eligible windows for one app. Titles are omitted for privacy.
     Windows(Owner),
     /// Keep one window available until Ctrl-C, close or expiry. Run in a trusted terminal.
@@ -174,6 +176,20 @@ fn run(cli: Cli) -> Result<Value> {
     if matches!(cli.command, Command::Doctor) {
         return Ok(json!({"screen_recording":screen,"accessibility":ax::trusted(false)}));
     }
+    if matches!(cli.command, Command::Settings) {
+        let mtm = MainThreadMarker::new().unwrap();
+        let prefs = settings::run_standalone(mtm);
+        return Ok(json!({
+            "shortcut": prefs.shortcut_label(),
+            "hold_video": prefs.hold_video,
+            "recording_limit_seconds": prefs.recording_limit.seconds(),
+            "recording_quality": prefs.recording_quality.as_str(),
+            "app_audio": prefs.app_audio,
+            "microphone": prefs.microphone,
+            "preview": prefs.preview,
+            "image_only": prefs.image_only,
+        }));
+    }
     if !screen {
         return Err("screen_recording_required");
     }
@@ -252,6 +268,7 @@ mod tests {
             );
         }
         assert!(Cli::try_parse_from(["appshots-cli", "share", "--bundle", "test"]).is_ok());
+        assert!(Cli::try_parse_from(["appshots-cli", "settings"]).is_ok());
     }
 
     #[test]
