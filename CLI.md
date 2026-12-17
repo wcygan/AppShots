@@ -33,7 +33,13 @@ menu bar app and its preferences alone.
 cargo build --locked --bin appshots-cli
 cli="$PWD/target/debug/appshots-cli"
 "$cli" doctor
+"$cli" settings
 ```
+
+Run `"$cli" settings` at any time to open the native **AppShots Settings**
+window without needing the menu bar icon visible. Changes save immediately
+to `dev.wcygan.AppShots` preferences and sync live with the running menu bar
+app.
 
 Use a terminal with Screen Recording access. Accessibility is optional for
 text. The launcher can have different permissions from the signed menu app.

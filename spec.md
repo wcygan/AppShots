@@ -142,6 +142,11 @@ mixing and encoding run off the menu thread.
   the keys and press again after closing the dialog. macOS can leave the
   source app active while review is visible. Click the review window
   before using its keyboard controls in that case.
+- **Settings…** (or `appshots-cli settings`) opens a native settings window
+  with the shortcut, hold-to-record, recording limit, recording quality,
+  audio, preview and image-only preferences. Changes save immediately and
+  sync with the menu bar app even when the status icon is hidden behind a
+  MacBook notch.
 - **Change Shortcut…** offers six modifier groups and letters A–Z or
   digits 0–9. A failed registration keeps the current binding. If the
   saved binding is unavailable on launch, both Command keys work for

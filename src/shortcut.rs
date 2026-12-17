@@ -109,6 +109,10 @@ impl Shortcut {
         Ok(())
     }
 
+    pub fn sync_external(&mut self, next: Option<Binding>) -> Result<(), &'static str> {
+        self.register(next)
+    }
+
     fn register(&mut self, next: Option<Binding>) -> Result<(), &'static str> {
         if next != self.binding {
             if self.hotkeys.is_none() {

@@ -2,10 +2,11 @@ use appshots::indicator;
 mod options;
 mod setup;
 use crate::permissions::{self, Grants, Permission};
-use crate::shortcut::Shortcut;
+use crate::shortcut::{Binding, Shortcut};
 use appshots::capture::Target;
 use appshots::clipboard::Destination;
 use appshots::context::Shot;
+use appshots::settings::{self, Preferences, SettingsWindow};
 use appshots::video::{self, AudioSources, RecordingLimit, RecordingOptions, RecordingQuality};
 use appshots_core::effect::SettingsPane;
 use objc2::{
@@ -46,6 +47,8 @@ struct MenuState {
     target_item: Retained<NSMenuItem>,
     setup: OnceCell<Setup>,
     show_setup: Cell<bool>,
+    settings_window: OnceCell<SettingsWindow>,
+    show_settings: Cell<bool>,
     preview: Retained<NSMenuItem>,
     configure: Cell<bool>,
     image_only: Retained<NSMenuItem>,
@@ -286,6 +289,11 @@ define_class!(
             self.ivars().show_setup.set(true);
         }
 
+        #[unsafe(method(showSettings:))]
+        fn show_settings(&self, _sender: &AnyObject) {
+            self.ivars().show_settings.set(true);
+        }
+
         #[unsafe(method(enableScreen:))]
         fn enable_screen(&self, _sender: &AnyObject) {
             setup::request(Permission::Screen);
@@ -323,6 +331,8 @@ pub struct Ui {
     status: Retained<NSMenuItem>,
     notice: Option<(Retained<NSPanel>, Instant)>,
     indicator: Option<indicator::Indicator>,
+    last_prefs: Preferences,
+    last_prefs_sync: Instant,
 }
 
 impl Ui {
@@ -366,6 +376,8 @@ impl Ui {
             target_item,
             setup: OnceCell::new(),
             show_setup: Cell::new(false),
+            settings_window: OnceCell::new(),
+            show_settings: Cell::new(false),
             preview: NSMenuItem::new(mtm),
             configure: Cell::new(false),
             image_only: NSMenuItem::new(mtm),
@@ -504,6 +516,12 @@ impl Ui {
             login.setTarget(Some(&actions));
             menu.addItem(&login);
             menu.addItemWithTitle_action_keyEquivalent(
+                ns_string!("Settings…"),
+                Some(sel!(showSettings:)),
+                ns_string!(","),
+            )
+            .setTarget(Some(&actions));
+            menu.addItemWithTitle_action_keyEquivalent(
                 ns_string!("Setup & Repair…"),
                 Some(sel!(showSetup:)),
                 ns_string!(""),
@@ -528,9 +546,50 @@ impl Ui {
             status,
             notice: None,
             indicator: None,
+            last_prefs: Preferences::load_from(&defaults),
+            last_prefs_sync: Instant::now(),
         };
         ui.refresh_shortcut(shortcut);
         ui
+    }
+
+    fn sync_preferences(&mut self, shortcut: &mut Shortcut) {
+        if self.last_prefs_sync.elapsed() < Duration::from_millis(500) {
+            return;
+        }
+        self.last_prefs_sync = Instant::now();
+        let prefs = Preferences::load();
+        if prefs == self.last_prefs {
+            return;
+        }
+        let state = self.actions.ivars();
+        state.hold_video.setState(prefs.hold_video.into());
+        state.app_audio.setState(prefs.app_audio.into());
+        state.mic.setState(prefs.microphone.into());
+        state.preview.setState(prefs.preview.into());
+        state.image_only.setState(prefs.image_only.into());
+        state.recording_limit.set(prefs.recording_limit);
+        for (preset, item) in &state.limit_items {
+            item.setState((*preset == prefs.recording_limit).into());
+        }
+        state
+            .hold_video
+            .setToolTip(Some(&NSString::from_str(&hold_video_tooltip(
+                prefs.recording_limit,
+            ))));
+        state.recording_quality.set(prefs.recording_quality);
+        for (preset, item) in &state.quality_items {
+            item.setState((*preset == prefs.recording_quality).into());
+        }
+        if prefs.shortcut != self.last_prefs.shortcut {
+            let next = prefs.shortcut.map(|s| Binding {
+                modifiers: s.modifiers,
+                key: s.key,
+            });
+            let _ = shortcut.sync_external(next);
+            self.refresh_shortcut(shortcut);
+        }
+        self.last_prefs = prefs;
     }
 
     pub fn hold_video(&self) -> bool {
@@ -679,12 +738,26 @@ impl Ui {
             self.hide();
         }
         let state = self.actions.ivars();
+        if state.show_settings.replace(false) {
+            self.open_settings();
+        }
         if state.show_setup.replace(false) {
             self.open_setup();
         } else if let Some(setup) = state.setup.get() {
             setup.poll();
         }
-        state.action.take()
+        let action = state.action.take();
+        self.sync_preferences(shortcut);
+        action
+    }
+
+    pub fn open_settings(&self) {
+        let mtm = self.actions.mtm();
+        self.actions
+            .ivars()
+            .settings_window
+            .get_or_init(|| settings::SettingsWindow::new(mtm, false))
+            .show();
     }
 
     pub fn set_target(&self, next: Option<Destination>) {
