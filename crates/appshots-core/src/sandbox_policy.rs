@@ -50,11 +50,11 @@ pub fn evaluate(profile: ProfileKind, op: SandboxOp) -> Decision {
             | SandboxOp::OtherUnixSocket
             | SandboxOp::NetworkMachLookup
             | SandboxOp::ProcessFork
+            | SandboxOp::ProcessExecWorker
             | SandboxOp::ProcessExecOther
             | SandboxOp::FileWriteCliControl
             | SandboxOp::FileWriteUserArbitrary => Decision::Deny,
             SandboxOp::LocalUiMachLookup
-            | SandboxOp::ProcessExecWorker
             | SandboxOp::FileWriteAppTemp
             | SandboxOp::FileWriteAppCache
             | SandboxOp::FileRead => Decision::Allow,
@@ -156,6 +156,7 @@ mod tests {
             SandboxOp::OtherUnixSocket,
             SandboxOp::NetworkMachLookup,
             SandboxOp::ProcessFork,
+            SandboxOp::ProcessExecWorker,
             SandboxOp::ProcessExecOther,
             SandboxOp::FileWriteCliControl,
             SandboxOp::FileWriteUserArbitrary,
@@ -189,7 +190,7 @@ mod tests {
     #[test]
     fn sbpl_path_validator_blocks_injection_and_traversal() {
         assert!(is_safe_sbpl_path(
-            b"/Applications/AppShots.app/Contents/MacOS/AppShotsWorker"
+            b"/Applications/AppShots.app/Contents/MacOS/AppShots"
         ));
         assert!(is_safe_sbpl_path(
             b"/private/var/folders/ab/cd/T/dev.wcygan.AppShots"

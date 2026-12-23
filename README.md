@@ -56,6 +56,8 @@ inside the message. Copilot used local FFmpeg and Python tools to read
 motion and sound in our tests. To share Copilot’s own window with another
 assistant, use **Copy Window** and paste there manually.
 
+Turn on **Launch at Login** in the camera menu to start AppShots with your Mac.
+
 The camera menu shows the next recipient. Use **Copy Window** for other apps
 or **Copy Window Paths** for a local terminal agent. Antigravity receives
 file paths for paired captures. If AppShots can’t identify a safe destination,

@@ -4,6 +4,7 @@
 //! read and write the `dev.wcygan.AppShots` `NSUserDefaults` domain via
 //! `cfprefsd`, so changes take effect without leaving the Seatbelt sandbox.
 
+use crate::login::{self, Login};
 use crate::video::{RecordingLimit, RecordingQuality};
 use objc2::{
     AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
@@ -180,6 +181,8 @@ struct Controls {
     recording_quality: Retained<NSPopUpButton>,
     app_audio: Retained<NSButton>,
     microphone: Retained<NSButton>,
+    // Only the menu bar app can register itself as a login item.
+    launch_at_login: Option<Retained<NSButton>>,
 }
 
 impl Controls {
@@ -242,6 +245,20 @@ impl Controls {
             .selectItemAtIndex(quality_idx as isize);
         self.app_audio.setState(prefs.app_audio.into());
         self.microphone.setState(prefs.microphone.into());
+        self.refresh_login();
+    }
+
+    fn refresh_login(&self) {
+        let Some(button) = &self.launch_at_login else {
+            return;
+        };
+        let status = login::status();
+        button.setState((status == Login::On).into());
+        button.setTitle(if status == Login::NeedsApproval {
+            ns_string!("Launch at login (approve in System Settings…)")
+        } else {
+            ns_string!("Launch at login")
+        });
     }
 }
 
@@ -276,6 +293,13 @@ define_class!(
             let custom = state.shortcut_modifiers.indexOfSelectedItem() > 0;
             state.shortcut_key.setEnabled(custom);
             state.snapshot().save_to(&state.defaults);
+        }
+
+        #[unsafe(method(loginChanged:))]
+        fn login_changed(&self, _sender: &AnyObject) {
+            // Show what macOS recorded, even if it refused the change.
+            login::toggle();
+            self.ivars().refresh_login();
         }
     }
 );
@@ -404,6 +428,9 @@ impl SettingsWindow {
 
         separator(&view, 24., 54., WIDTH - 48.);
 
+        let launch_at_login =
+            (!stop_app_on_close).then(|| checkbox(&view, "Launch at login", 24., 19., 310.));
+
         // SAFETY: `window` handles `performClose:` and outlives this button.
         let done = unsafe {
             NSButton::buttonWithTitle_target_action(
@@ -430,6 +457,7 @@ impl SettingsWindow {
             recording_quality,
             app_audio,
             microphone,
+            launch_at_login,
         };
         controls.apply(prefs);
 
@@ -462,6 +490,10 @@ impl SettingsWindow {
             ivars.app_audio.setTarget(Some(&controller));
             ivars.microphone.setAction(Some(sel!(settingsChanged:)));
             ivars.microphone.setTarget(Some(&controller));
+            if let Some(button) = &ivars.launch_at_login {
+                button.setAction(Some(sel!(loginChanged:)));
+                button.setTarget(Some(&controller));
+            }
         }
         window.setDelegate(Some(ProtocolObject::from_ref(&*controller)));
 

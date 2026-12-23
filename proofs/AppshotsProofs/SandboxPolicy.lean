@@ -35,14 +35,15 @@ theorem gui_denies_all_network_ops (op : sandbox_policy.SandboxOp)
       ok sandbox_policy.Decision.Deny := by
   cases op <;> simp [isNetworkOp] at hNet <;> rfl
 
-/-- In `GuiLauncher` mode, `fork`, arbitrary `exec`, CLI socket directory
+/-- In `GuiLauncher` mode, `fork`, ALL `exec`, CLI socket directory
     writes, and arbitrary user filesystem writes are all denied. -/
 theorem gui_denies_fork_exec_other_and_arbitrary_writes :
     sandbox_policy.evaluate .GuiLauncher .ProcessFork = ok .Deny ∧
+    sandbox_policy.evaluate .GuiLauncher .ProcessExecWorker = ok .Deny ∧
     sandbox_policy.evaluate .GuiLauncher .ProcessExecOther = ok .Deny ∧
     sandbox_policy.evaluate .GuiLauncher .FileWriteCliControl = ok .Deny ∧
     sandbox_policy.evaluate .GuiLauncher .FileWriteUserArbitrary = ok .Deny := by
-  refine ⟨rfl, rfl, rfl, rfl⟩
+  refine ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 /-- In `CliSession` mode, ALL IP sockets, `/var/run/mDNSResponder`, arbitrary
     Unix sockets, network Mach daemons, `fork`, ALL `exec`, and arbitrary user

@@ -18,6 +18,7 @@ use std::{
 
 pub type Outcome = Result<(), &'static str>;
 const NO_EDITOR: &str = "Copied · Open a chat and press ⌘V";
+const LOADING: &str = "Copied · Assistant still loading · Press ⌘V there";
 const LOST_FOCUS: &str = "Copied · Focus changed, paste skipped";
 const CHANGED: &str = "Clipboard changed · Paste skipped";
 const ACCESS: &str = "Copied · Allow AppShots in Accessibility, then retry";
@@ -156,6 +157,27 @@ fn current_window(app: &Element) -> Option<Element> {
         .or_else(|| app.element("AXMainWindow"))
 }
 
+// Every assistant draws its chat in a web view. While Electron is still
+// building the Accessibility tree, the window has no web area, or just an
+// empty helper frame.
+fn page_loaded(window: &Element, deadline: Instant) -> bool {
+    let mut stack = vec![window.clone()];
+    for _ in 0..200 {
+        let Some(node) = stack.pop() else { break };
+        if Instant::now() >= deadline {
+            break;
+        }
+        if node.string("AXRole").as_deref() == Some("AXWebArea") {
+            if node.children().next().is_some() {
+                return true;
+            }
+        } else {
+            stack.extend(node.children().take(64));
+        }
+    }
+    false
+}
+
 // Check immediately. Only back off while AppKit or the receiving app
 // still has a transition in flight.
 fn poll_delay(delay: &mut Duration, deadline: Instant, limit_ms: u64) {
@@ -171,15 +193,32 @@ impl Recipient {
         if !unique_instance(client) {
             return Err(UNAVAILABLE);
         }
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + Duration::from_secs(4);
         let app = Element::application(client.pid()).ok_or(NO_EDITOR)?;
         app.enable("AXManualAccessibility");
         let window = current_window(&app).ok_or(UNAVAILABLE)?;
         let title = window.string("AXTitle");
         let document = window.document("AXDocument");
-        // One search at the shortcut. A composer that appears after
+        // One search of a loaded page. A composer that appears after
         // a completed, empty search could belong to a newly opened chat.
-        let editor = find_editor(client.destination, &app, &window, deadline)?.ok_or(NO_EDITOR)?;
+        // Until the page itself is exposed, there was nothing to search.
+        let mut delay = Duration::from_millis(16);
+        let editor = loop {
+            let loaded = page_loaded(&window, deadline);
+            if let Some(editor) = find_editor(client.destination, &app, &window, deadline)? {
+                break editor;
+            }
+            if loaded {
+                return Err(NO_EDITOR);
+            }
+            poll_delay(&mut delay, deadline, 128);
+            if Instant::now() >= deadline {
+                return Err(LOADING);
+            }
+            if current_window(&app).as_ref() != Some(&window) {
+                return Err(MOVED);
+            }
+        };
         let identity =
             identity(client.destination, &editor, &window, deadline).ok_or(INCOMPLETE)?;
         Ok(Self {
@@ -703,6 +742,7 @@ pub fn check_clients() {
                     Err(UNAVAILABLE) => "no unique window",
                     Err(AMBIGUOUS) => "multiple composers",
                     Err(INCOMPLETE) => "composer unverified",
+                    Err(LOADING) => "page not loaded, focus the app once",
                     Err(_) => "open a chat or check selector",
                 }
             } else {

@@ -10,6 +10,7 @@ use appshots::{
     capture::{Source, Target},
     clipboard::{self, Destination},
     context::{Media, Shot},
+    login,
     video::{self, AudioSources, Command, RecordingOptions},
 };
 use block2::RcBlock;
@@ -463,7 +464,9 @@ impl App {
     }
 }
 
-fn main() {
+/// Called once by the launcher on the main thread, inside the sandbox.
+#[unsafe(no_mangle)]
+pub extern "C" fn appshots_main() {
     let mtm = MainThreadMarker::new().unwrap();
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
@@ -475,6 +478,27 @@ fn main() {
         println!(
             "Microphone granted: {}",
             video::microphone_access() == objc2_av_foundation::AVAuthorizationStatus::Authorized
+        );
+        return;
+    }
+    if mode.as_deref() == Some(std::ffi::OsStr::new("--launch-at-login")) {
+        let ok = match std::env::args().nth(2).as_deref() {
+            Some("on") => login::set(true),
+            Some("off") => login::set(false),
+            _ => true,
+        };
+        println!(
+            "Launch at login: {}{}",
+            match login::status() {
+                login::Login::On => "on",
+                login::Login::Off => "off",
+                login::Login::NeedsApproval => "needs approval in System Settings",
+            },
+            if ok {
+                ""
+            } else {
+                " (macOS refused the change)"
+            }
         );
         return;
     }

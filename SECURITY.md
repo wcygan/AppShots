@@ -12,15 +12,16 @@ core via Charon + Aeneas.
 | Layer 1: Kernel Confinement (macOS Seatbelt / sandbox_init)                 |
 |                                                                             |
 |  AppShots.app/Contents/MacOS/AppShots  (libSystem-only launcher)            |
-|    1. Validates $TMPDIR, cache paths, and worker path                       |
+|    1. Validates $TMPDIR, cache paths, and worker library path               |
 |    2. Calls sandbox_init(GUI SBPL profile):                                 |
 |         (deny network*)               -- blocks TCP, UDP, Unix sockets, DNS |
 |         (deny mach-lookup ... 15 net daemons)                               |
 |         (deny process-fork)                                                 |
-|         (deny process-exec*) + allow ONLY sibling AppShotsWorker            |
+|         (deny process-exec*)                                                |
 |         (deny file-write*)   + allow ONLY $TMPDIR/dev.wcygan.AppShots       |
 |                                and minimal Apple GPU/cache directories      |
-|    3. Fails closed (_exit(78)) on any error; otherwise execve(AppShotsWorker)|
+|    3. Fails closed (_exit(78)) on any error; otherwise loads the worker     |
+|       library (Contents/Frameworks) into this same process                  |
 |                                                                             |
 |  appshots-cli                                                               |
 |    - Enters sandbox_init(CLI SBPL profile) before parsing CLI arguments:    |
@@ -35,7 +36,7 @@ core via Charon + Aeneas.
 |                                                                             |
 |  - AppShots launcher links ONLY libSystem (+ libiconv); zero Apple          |
 |    frameworks so no ObjC/C++ +load initializer can run before sandbox_init. |
-|  - AppShotsWorker uses minimal objc2-* features (no CloudKit, CoreData,     |
+|  - The worker library uses minimal objc2-* features (no CloudKit, CoreData, |
 |    CFNetwork, Network, Security, WebKit, or SystemConfiguration) and        |
 |    imports zero socket, DNS, or fork/exec/posix_spawn symbols.              |
 |  - Every packaging and run build fails if scripts/audit-binary.sh finds     |
@@ -62,11 +63,12 @@ paste events.
 
 Instead, AppShots enters a custom **kernel Seatbelt profile** directly via
 `sandbox_init()` inside a tiny `libSystem`-only launcher binary
-(`Contents/MacOS/AppShots`) *before* `execve()`ing the real GUI worker
-(`Contents/MacOS/AppShotsWorker`). Because Seatbelt profiles are inherited across
-`execve()` and cannot be widened by the child process, the worker inherits
+(`Contents/MacOS/AppShots`) *before* loading the real GUI worker
+(`Contents/Frameworks/libappshots_worker.dylib`) into the same process. Because a
+Seatbelt profile cannot be widened once applied, the worker and every framework it
+links run under
 `(deny network*)`, `(deny process-fork)`, `(deny process-exec*)`, and
-`(deny file-write*)` from instruction zero — before `AppKit`, `ScreenCaptureKit`,
+`(deny file-write*)` from their first instruction — before `AppKit`, `ScreenCaptureKit`,
 or any dynamic initializer runs — while retaining full Accessibility, Screen
 Recording, and Microphone TCC grants under `dev.wcygan.AppShots`.
 
@@ -82,7 +84,7 @@ zero `sorry` and only Lean 4's standard axioms (`propext`, `Classical.choice`,
 | Proof Module | Key Verified Properties |
 |---|---|
 | `AppshotsProofs.Effects` | Closed `Effect` algebra is strictly local-only (no network/URL/subprocess/Return-key variants exist); `SettingsPane::url` only emits the 3 `x-apple.systempreferences:com.apple.preference.security?Privacy_*` URLs; `OtherApps`/`Terminal` are never auto-paste targets; missing Screen Recording or Accessibility forbids `AutoPaste`; Escape cancels active gestures; terminal gesture states are absorbing. |
-| `AppshotsProofs.SandboxPolicy` | `GuiLauncher` denies all IP, mDNS, Unix socket, network Mach lookup, `fork`, arbitrary `exec`, and arbitrary file-write ops; `CliSession` denies all IP, mDNS, arbitrary Unix sockets, network Mach lookups, `fork`, all `exec`, and arbitrary file writes; `is_safe_sbpl_path` guarantees non-empty `/`-rooted paths with zero ASCII controls or SBPL metacharacters (`"`, `\`, `(`, `)`). |
+| `AppshotsProofs.SandboxPolicy` | `GuiLauncher` denies all IP, mDNS, Unix socket, network Mach lookup, `fork`, all `exec`, and arbitrary file-write ops; `CliSession` denies all IP, mDNS, arbitrary Unix sockets, network Mach lookups, `fork`, all `exec`, and arbitrary file writes; `is_safe_sbpl_path` guarantees non-empty `/`-rooted paths with zero ASCII controls or SBPL metacharacters (`"`, `\`, `(`, `)`). |
 | `AppshotsProofs.Delivery` | `decide_paste` only emits `RequestPaste(target_pid, useMenu)` when all anti-confused-deputy invariants hold simultaneously (auto-paste target, preview approved if required, clipboard version unchanged, all 4 HID event counters unchanged, unique instance, frontmost/window/editor/identity verified, exactly 1 composer match, no protected ancestor, modifiers released, paste menu not disabled), transitions to `Completed`, and can never emit a second paste (`decide_paste_no_retry`); self-activation within 4,000 ms clears `activating_pid` without overwriting user choice. |
 | `AppshotsProofs.Window` | `document_size` enforces minimum dimensions (`> 40pt`) and aspect ratio (`< 16:1`) without signed overflow; `is_document_rect` rejects untitled `≤ 64×64pt` badges; `window_matches` enforces PID binding and `CGWindowID` equality; `identify_window` returns `some idx` **only** when `windows[idx]` is the unique match (0 or ≥ 2 matches return `none`). |
 | `AppshotsProofs.Artifact` | `is_appshot_artifact_dir_name` enforces `len > 8`, `"AppShot-"` prefix, and zero `.`, `/`, or NUL bytes; `decide_entry_expiry` emits `Delete` only for expired non-symlink `AppShot-*` directories; `plan_expiry_cleanup` never schedules any non-AppShot, non-directory, symlink, or unexpired entry; `format_reference_line` emits zero ASCII control/DEL bytes (`< 0x20` or `0x7F`). |
@@ -102,8 +104,8 @@ sh package.sh
 # 3. End-to-end Rust -> Charon -> Aeneas -> Lean 4 -> Axiom Audit gate
 sh scripts/verify-proofs.sh
 
-# 4. Confirm the live running AppShotsWorker has zero open IP sockets
-lsof -nP -a -p "$(pgrep -x AppShotsWorker)" -i
+# 4. Confirm the live running AppShots has zero open IP sockets
+lsof -nP -a -p "$(pgrep -x AppShots)" -i
 ```
 
 ## Caveats & Trusted Computing Base (TCB)
@@ -132,7 +134,7 @@ trust:
    The launcher and worker prevent arbitrary `openURL` calls by restricting URL
    opening to the closed `SettingsPane` enum (`x-apple.systempreferences:` only)
    and preventing all subprocess execution (`fork`/`exec`/`posix_spawn` absent
-   from `AppShotsWorker` and denied by Seatbelt).
+   from the worker library and denied by Seatbelt).
 6. **Non-protected content in pixels**: Noninterference applies to Accessibility
    Markdown extraction (`appshots_core::context`). Visible pixels captured by
    ScreenCaptureKit can still contain sensitive data shown on screen; use

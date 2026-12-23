@@ -1,0 +1,27 @@
+[package]
+name = "appshots-worker"
+version = "0.5.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+# The menu bar app. The launcher loads it after entering the sandbox, so the
+# process macOS launched is the process that owns the menu bar item.
+[lib]
+name = "appshots_worker"
+path = "../../src/main.rs"
+crate-type = ["cdylib"]
+
+# `appshots` selects the Apple framework features for the whole build.
+[dependencies]
+appshots = { path = "../.." }
+appshots-core = { path = "../appshots-core" }
+block2 = "0.6"
+dispatch2 = "0.3"
+global-hotkey = "0.9"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false }
+objc2-av-foundation = { version = "0.3", default-features = false }
+objc2-av-kit = { version = "0.3", default-features = false }
+objc2-core-graphics = { version = "0.3", default-features = false }
+objc2-foundation = { version = "0.3", default-features = false }
