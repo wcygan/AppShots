@@ -24,12 +24,13 @@ cli_versions() {
     fi
 }
 
-if [ "${1:-}" = "--check-permissions" ] || [ "${1:-}" = "--check-clients" ]; then
+if [ "${1:-}" = "--check-permissions" ] || [ "${1:-}" = "--check-clients" ] ||
+   [ "${1:-}" = "--launch-at-login" ]; then
     # Run version probes during Launch Services startup and AX discovery.
     # Wait for the signed app and preserve deterministic desktop-first output.
     report=$(mktemp)
     trap 'rm -f "$report"' EXIT
-    open -n -g -W --stdout "$report" "$bundle" --args "$1" &
+    open -n -g -W --stdout "$report" "$bundle" --args "$@" &
     launch=$!
     versions=
     if [ "$1" = "--check-clients" ]; then
@@ -63,7 +64,7 @@ if [ "${#identity}" -ne 40 ] || ! printf '%s\n' "$identities" | grep -Fqx -- "$i
     exit 1
 fi
 
-cargo build --release --locked --workspace --bins
+cargo build --release --locked --workspace --lib --bins
 stage=$(mktemp -d "$CARGO_TARGET_DIR/appshots.XXXXXX")
 cleanup() {
     if [ -d "$stage/previous.app" ] && [ ! -e "$bundle" ]; then
@@ -73,12 +74,12 @@ cleanup() {
 }
 trap cleanup EXIT
 next="$stage/AppShots.app"
-mkdir -p "$next/Contents/MacOS" "$next/Contents/Resources"
+mkdir -p "$next/Contents/MacOS" "$next/Contents/Frameworks" "$next/Contents/Resources"
 cp assets/AppShots.icns "$next/Contents/Resources/"
 cp Info.plist "$next/Contents/Info.plist"
 install -m 755 "$CARGO_TARGET_DIR/release/appshots-launcher" "$next/Contents/MacOS/AppShots"
-install -m 755 "$CARGO_TARGET_DIR/release/appshots" "$next/Contents/MacOS/AppShotsWorker"
-codesign --force --entitlements AppShots.entitlements --timestamp=none --identifier "dev.wcygan.AppShots" --sign "$identity" "$next/Contents/MacOS/AppShotsWorker"
+install -m 755 "$CARGO_TARGET_DIR/release/libappshots_worker.dylib" "$next/Contents/Frameworks/libappshots_worker.dylib"
+codesign --force --timestamp=none --identifier "dev.wcygan.AppShots.worker" --sign "$identity" "$next/Contents/Frameworks/libappshots_worker.dylib"
 codesign --force --entitlements AppShots.entitlements --timestamp=none --sign "$identity" "$next"
 codesign --verify --strict --deep -R='anchor apple generic and identifier "dev.wcygan.AppShots"' "$next"
 sh scripts/audit-binary.sh "$next" "$CARGO_TARGET_DIR/release/appshots-cli"
@@ -102,6 +103,7 @@ if [ -d "$bundle" ]; then
     esac
 
     # Quit only this checkout's menu bar app, after the replacement is ready.
+    # Older builds exec into AppShotsWorker.
     for proc in AppShots AppShotsWorker; do
         for pid in $(pgrep -x "$proc" || true); do
             if [ "$(ps -p "$pid" -o comm=)" = "$bundle/Contents/MacOS/$proc" ]; then

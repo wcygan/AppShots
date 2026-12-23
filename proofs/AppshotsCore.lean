@@ -3204,12 +3204,12 @@ impl_def policy.GestureAction.Insts.CoreCmpEq : core.cmp.Eq
     policy.GestureAction.Insts.CoreCmpEq
 }
 
-/-- [appshots_core::policy::step_gesture]:
-    Source: 'crates/appshots-core/src/policy.rs', lines 29:0-73:1
+/-- [appshots_core::policy::step_gesture_with_limit]:
+    Source: 'crates/appshots-core/src/policy.rs', lines 30:0-75:1
     Visibility: public -/
-def policy.step_gesture
-  (state : policy.GestureState) (elapsed_ms : Std.U64) (held : Bool)
-  (pressed : Bool) (escape : Bool) :
+def policy.step_gesture_with_limit
+  (state : policy.GestureState) (elapsed_ms : Std.U64) (limit_ms : Std.U64)
+  (held : Bool) (pressed : Bool) (escape : Bool) :
   Result (policy.GestureState × policy.GestureAction)
   := do
   match state with
@@ -3236,7 +3236,7 @@ def policy.step_gesture
           else ok (policy.GestureState.Capped, policy.GestureAction.Stop)
         else ok (policy.GestureState.Done, policy.GestureAction.Stop)
       else
-        let i ← policy.HOLD_MS + policy.VIDEO_LIMIT_MS
+        let i ← lift (core.num.U64.saturating_add policy.HOLD_MS limit_ms)
         if elapsed_ms >= i
         then
           if held
@@ -3258,8 +3258,19 @@ def policy.step_gesture
   | policy.GestureState.Done =>
     ok (policy.GestureState.Done, policy.GestureAction.None)
 
+/-- [appshots_core::policy::step_gesture]:
+    Source: 'crates/appshots-core/src/policy.rs', lines 78:0-86:1
+    Visibility: public -/
+def policy.step_gesture
+  (state : policy.GestureState) (elapsed_ms : Std.U64) (held : Bool)
+  (pressed : Bool) (escape : Bool) :
+  Result (policy.GestureState × policy.GestureAction)
+  := do
+  policy.step_gesture_with_limit state elapsed_ms policy.VIDEO_LIMIT_MS held
+    pressed escape
+
 /-- [appshots_core::policy::RoutingMode]
-    Source: 'crates/appshots-core/src/policy.rs', lines 77:0-82:1
+    Source: 'crates/appshots-core/src/policy.rs', lines 90:0-95:1
     Visibility: public -/
 @[discriminant isize]
 inductive policy.RoutingMode where
@@ -3269,14 +3280,14 @@ inductive policy.RoutingMode where
 | AutoPaste : effect.Destination → policy.RoutingMode
 
 /-- [appshots_core::policy::{impl core::clone::Clone for appshots_core::policy::RoutingMode}::clone]:
-    Source: 'crates/appshots-core/src/policy.rs', lines 75:9-75:14
+    Source: 'crates/appshots-core/src/policy.rs', lines 88:9-88:14
     Visibility: public -/
 def policy.RoutingMode.Insts.CoreCloneClone.clone
   (self : policy.RoutingMode) : Result policy.RoutingMode := do
   ok self
 
 /-- Trait implementation: [appshots_core::policy::{impl core::clone::Clone for appshots_core::policy::RoutingMode}]
-    Source: 'crates/appshots-core/src/policy.rs', lines 75:9-75:14 -/
+    Source: 'crates/appshots-core/src/policy.rs', lines 88:9-88:14 -/
 @[reducible]
 def policy.RoutingMode.Insts.CoreCloneClone : core.clone.Clone
   policy.RoutingMode := {
@@ -3284,7 +3295,7 @@ def policy.RoutingMode.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [appshots_core::policy::{impl core::marker::Copy for appshots_core::policy::RoutingMode}]
-    Source: 'crates/appshots-core/src/policy.rs', lines 75:16-75:20 -/
+    Source: 'crates/appshots-core/src/policy.rs', lines 88:16-88:20 -/
 @[reducible]
 def policy.RoutingMode.Insts.CoreMarkerCopy : core.marker.Copy
   policy.RoutingMode := {
@@ -3292,7 +3303,7 @@ def policy.RoutingMode.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [appshots_core::policy::{impl core::cmp::PartialEq<appshots_core::policy::RoutingMode> for appshots_core::policy::RoutingMode}::eq]:
-    Source: 'crates/appshots-core/src/policy.rs', lines 75:22-75:31
+    Source: 'crates/appshots-core/src/policy.rs', lines 88:22-88:31
     Visibility: public -/
 def policy.RoutingMode.Insts.CoreCmpPartialEqRoutingMode.eq
   (self : policy.RoutingMode) (other : policy.RoutingMode) : Result Bool := do
@@ -3315,7 +3326,7 @@ def policy.RoutingMode.Insts.CoreCmpPartialEqRoutingMode.eq
   else ok false
 
 /-- Trait implementation: [appshots_core::policy::{impl core::cmp::PartialEq<appshots_core::policy::RoutingMode> for appshots_core::policy::RoutingMode}]
-    Source: 'crates/appshots-core/src/policy.rs', lines 75:22-75:31 -/
+    Source: 'crates/appshots-core/src/policy.rs', lines 88:22-88:31 -/
 @[reducible]
 def policy.RoutingMode.Insts.CoreCmpPartialEqRoutingMode : core.cmp.PartialEq
   policy.RoutingMode policy.RoutingMode := {
@@ -3323,21 +3334,21 @@ def policy.RoutingMode.Insts.CoreCmpPartialEqRoutingMode : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [appshots_core::policy::{impl core::marker::StructuralPartialEq for appshots_core::policy::RoutingMode}]
-    Source: 'crates/appshots-core/src/policy.rs', lines 75:22-75:31 -/
+    Source: 'crates/appshots-core/src/policy.rs', lines 88:22-88:31 -/
 @[reducible]
 def policy.RoutingMode.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq policy.RoutingMode := {
 }
 
 /-- [appshots_core::policy::{impl core::cmp::Eq for appshots_core::policy::RoutingMode}::assert_fields_are_eq]:
-    Source: 'crates/appshots-core/src/policy.rs', lines 75:33-75:35
+    Source: 'crates/appshots-core/src/policy.rs', lines 88:33-88:35
     Visibility: public -/
 def policy.RoutingMode.Insts.CoreCmpEq.assert_fields_are_eq
   (self : policy.RoutingMode) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [appshots_core::policy::{impl core::cmp::Eq for appshots_core::policy::RoutingMode}]
-    Source: 'crates/appshots-core/src/policy.rs', lines 75:33-75:35 -/
+    Source: 'crates/appshots-core/src/policy.rs', lines 88:33-88:35 -/
 @[reducible]
 def policy.RoutingMode.Insts.CoreCmpEq : core.cmp.Eq policy.RoutingMode := {
   partialEqInst := policy.RoutingMode.Insts.CoreCmpPartialEqRoutingMode
@@ -3346,7 +3357,7 @@ def policy.RoutingMode.Insts.CoreCmpEq : core.cmp.Eq policy.RoutingMode := {
 }
 
 /-- [appshots_core::policy::routing_mode]:
-    Source: 'crates/appshots-core/src/policy.rs', lines 86:0-101:1
+    Source: 'crates/appshots-core/src/policy.rs', lines 99:0-114:1
     Visibility: public -/
 def policy.routing_mode
   (screen_granted : Bool) (accessibility_granted : Bool)
@@ -3607,7 +3618,7 @@ def sandbox_policy.evaluate
       ok sandbox_policy.Decision.Allow
     | sandbox_policy.SandboxOp.ProcessFork => ok sandbox_policy.Decision.Deny
     | sandbox_policy.SandboxOp.ProcessExecWorker =>
-      ok sandbox_policy.Decision.Allow
+      ok sandbox_policy.Decision.Deny
     | sandbox_policy.SandboxOp.ProcessExecOther =>
       ok sandbox_policy.Decision.Deny
     | sandbox_policy.SandboxOp.FileWriteAppTemp =>

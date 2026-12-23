@@ -1088,6 +1088,28 @@ in 1.3–2.1 ms instead of walking over a thousand transcript elements.
 GitHub Copilot (WebKit) was not running during this check and remains
 to be re-verified live.
 
+**Assistants that just started.** On 2026-12-23, on macOS 26.5.2 with Antigravity
+2.43.0 and Claude Desktop 19.56994.1, the first capture after an assistant
+started stayed on the clipboard with `Copied · Open a chat and press ⌘V`.
+Electron builds its Accessibility tree only after `AXManualAccessibility`
+is set. In three cold trials Antigravity exposed its page 2.06 s after the
+request. Before that the window had no `AXWebArea`, so the single search
+finished empty. Claude exposed nothing within eight seconds while its window
+was off screen. AppShots now makes the request when an assistant gains focus
+and waits up to four seconds for a page before searching it. After resetting
+Antigravity to the cold state, `--check-clients` missed the composer in three
+of three runs with the earlier build and found it in three of three with the
+new one. These checks cover discovery. Separately, a
+screenshot of AppShots Settings and its Markdown both reached Claude
+Desktop's Code tab with the new build.
+Retest T3 Code, Codex and GitHub Copilot, which were not running.
+
+**Missing menu bar icon.** The same day, the icon was absent from the installed sandboxed build.
+Its launcher used `execve()`, which changes the process's pid version, and
+Control Center rejected the item about once a second with `process has
+mismatched pid version`. Loading the worker in-process fixed it. To check
+a build, look for that message in `log show --last 1m`.
+
 ## Add a client
 
 Follow the [harness guide](.agents/skills/appshots-compat-research/references/harnesses.md)

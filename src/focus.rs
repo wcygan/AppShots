@@ -1,20 +1,25 @@
 //! Session-local history. Workspace notifications also arrive while AppKit
 //! runs a modal preview. Keep only the last eligible process, never a list
 //! of previous conversations or a persisted application preference.
-use appshots::destination::Destination;
+use appshots::{
+    ax::{self, Element},
+    destination::Destination,
+};
 use block2::RcBlock;
-use objc2::{rc::Retained, runtime::ProtocolObject};
+use objc2::{
+    rc::{Retained, autoreleasepool},
+    runtime::ProtocolObject,
+};
 use objc2_app_kit::{
     NSRunningApplication, NSWorkspace, NSWorkspaceApplicationKey,
     NSWorkspaceDidActivateApplicationNotification,
 };
 use objc2_foundation::{NSNotification, NSObjectProtocol};
-#[cfg(test)]
-use std::time::Duration;
 use std::{
     ptr::NonNull,
     sync::mpsc::{self, Receiver, Sender},
-    time::Instant,
+    thread,
+    time::{Duration, Instant},
 };
 
 enum Event {
@@ -31,6 +36,29 @@ pub struct Client {
 }
 
 impl Client {
+    /// Electron builds its Accessibility tree on request, about two seconds
+    /// later, and only for a window on screen. By the time of a shortcut the
+    /// assistant is usually behind the source. Ask while it has focus.
+    fn warm(&self) {
+        if self.destination == Destination::GitHubCopilot || !ax::trusted(false) {
+            return;
+        }
+        let app = self.app.clone();
+        thread::spawn(move || {
+            autoreleasepool(|_| {
+                // An app that is still starting can refuse the first requests.
+                for _ in 0..20 {
+                    let accepted = Element::application(app.processIdentifier())
+                        .is_some_and(|app| app.enable("AXManualAccessibility"));
+                    if accepted || app.isTerminated() {
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(250));
+                }
+            })
+        });
+    }
+
     pub fn pid(&self) -> i32 {
         self.app.processIdentifier()
     }
@@ -166,8 +194,12 @@ impl Focus {
         for event in self.receiver.try_iter() {
             match event {
                 Event::Activated(app, time) => {
-                    self.history
-                        .observe(app.processIdentifier(), time, self.client(app));
+                    let pid = app.processIdentifier();
+                    let client = self.client(app);
+                    if let Some(client) = &client {
+                        client.warm();
+                    }
+                    self.history.observe(pid, time, client);
                 }
                 Event::Activating(pid, time) => self.history.activating = Some((pid, time)),
                 Event::Finished => self.history.activating = None,

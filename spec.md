@@ -48,8 +48,11 @@ last one quit, the capture stays on the clipboard for manual paste.
 AppShots never launches a replacement or falls back to an earlier assistant.
 
 The shortcut fixes the recipient at the start of a tap or hold. AppShots
-looks for a composer once. If the chat is still loading and none is found,
-the capture stays on the clipboard. AppShots checks the window, composer,
+looks for a composer once the assistant's page is exposed to Accessibility,
+waiting up to four seconds. If the loaded page has no composer, or the page
+never appears, the capture stays on the clipboard. Electron starts exposing
+its page about two seconds after a request, and only while its window is on
+screen, so AppShots makes that request whenever an assistant gains focus. AppShots checks the window, composer,
 enclosing web area and available title, document and page URL before
 pasting. A detected change stops delivery. Apps that reuse all these
 identifiers across chats can hide a conversation change. Keep the intended
@@ -154,6 +157,8 @@ mixing and encoding run off the menu thread.
   remembers the shortcut, recording, limit, quality and audio choices,
   preview and image setting.
 - **Launch at Login** uses macOS Service Management and is off by default.
+  The same switch is in **Settings…** when opened from the menu bar app.
+  From a checkout, run `sh run.sh --launch-at-login on` (or `off`, `status`).
   Keep the signed app in a stable location. If macOS requests approval,
   use **Approve Launch at Login…** to open Login Items in System Settings.
 
@@ -429,11 +434,13 @@ AppShots is confined offline by the macOS kernel (Seatbelt) and verified at
 both the Mach-O binary level and the source level (see [SECURITY.md](SECURITY.md)):
 
 - `AppShots.app/Contents/MacOS/AppShots` is a minimal `libSystem`-only launcher
-  that calls `sandbox_init()` before `execve()`ing sibling
-  `Contents/MacOS/AppShotsWorker`. The inherited Seatbelt profile denies all
+  that calls `sandbox_init()` before loading
+  `Contents/Frameworks/libappshots_worker.dylib` into the same process. It
+  must not `execve()` the worker. That changes the process's pid version, and
+  Control Center then rejects the menu bar item. The Seatbelt profile denies all
   network sockets (`(deny network*)`, including TCP, UDP, Unix sockets, and
   `/var/run/mDNSResponder`), 15 network-proxying Mach services, `process-fork`,
-  arbitrary `process-exec*`, and arbitrary `file-write*` (permitting writes
+  all `process-exec*`, and arbitrary `file-write*` (permitting writes
   only to `$TMPDIR/dev.wcygan.AppShots` and minimal Apple framework caches).
 - `appshots-cli` enters its own Seatbelt profile before argument parsing,
   denying all IP sockets, mDNS, arbitrary Unix sockets, `fork`, all `exec`, and
@@ -442,7 +449,7 @@ both the Mach-O binary level and the source level (see [SECURITY.md](SECURITY.md
 - `scripts/audit-binary.sh` runs automatically in `run.sh` and `package.sh` and
   enforces zero Apple frameworks in the launcher, allowlisted frameworks only
   (no `CloudKit`, `CoreData`, `CFNetwork`, `Network`, `Security`, or `WebKit`)
-  and zero socket/DNS/`fork`/`exec`/`posix_spawn` imports in `AppShotsWorker`.
+  and zero socket/DNS/`fork`/`exec`/`posix_spawn` imports in the worker library.
 - Pure security-critical logic lives in `crates/appshots-core` (`#![no_std]`,
   `#![forbid(unsafe_code)]`, zero external crates) and is extracted via Charon
   + Aeneas into `proofs/AppshotsCore.lean` and checked by 31 zero-`sorry` Lean 4

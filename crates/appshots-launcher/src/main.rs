@@ -1,11 +1,15 @@
 //! Minimal `libSystem`-only launcher for `AppShots.app`.
 //!
 //! Installs the kernel Seatbelt offline confinement policy BEFORE `dyld` loads
-//! any Apple framework (`AppKit`, `ScreenCaptureKit`, `AVFoundation`, etc.)
-//! into `AppShotsWorker`, then replaces itself in-place via `execve()`.
+//! any Apple framework (`AppKit`, `ScreenCaptureKit`, `AVFoundation`, etc.),
+//! then loads the worker library into this same process.
+//!
+//! Never `execve()` the worker. Exec changes the process's pid version, and
+//! macOS 26 then refuses to match it to the app it launched. Control Center
+//! rejects the menu bar item with "process has mismatched pid version".
 
 use std::{
-    ffi::{CString, OsStr, c_char},
+    ffi::{CStr, CString, OsStr, c_char},
     fs,
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
@@ -13,10 +17,10 @@ use std::{
 
 unsafe extern "C" {
     fn _NSGetExecutablePath(buf: *mut c_char, bufsize: *mut u32) -> i32;
-    static environ: *const *const c_char;
 }
 
-const WORKER_NAME: &str = "AppShotsWorker";
+const WORKER_NAME: &str = "libappshots_worker.dylib";
+const WORKER_ENTRY: &CStr = c"appshots_main";
 const EX_CONFIG: i32 = 78;
 
 fn self_executable_path() -> Result<PathBuf, String> {
@@ -40,10 +44,12 @@ fn self_executable_path() -> Result<PathBuf, String> {
 fn resolve_worker(launcher: &Path) -> Result<PathBuf, String> {
     let dir = launcher
         .parent()
-        .ok_or("launcher has no parent directory")?;
+        .and_then(Path::parent)
+        .ok_or("launcher is outside an app bundle")?
+        .join("Frameworks");
     let candidate = dir.join(WORKER_NAME);
     let meta = fs::symlink_metadata(&candidate)
-        .map_err(|e| format!("missing {WORKER_NAME} beside launcher: {e}"))?;
+        .map_err(|e| format!("missing {WORKER_NAME} in Contents/Frameworks: {e}"))?;
     if !meta.file_type().is_file() {
         return Err(format!(
             "{WORKER_NAME} must be a regular file, not a symlink"
@@ -51,10 +57,25 @@ fn resolve_worker(launcher: &Path) -> Result<PathBuf, String> {
     }
     let canonical = fs::canonicalize(&candidate)
         .map_err(|e| format!("cannot canonicalize {WORKER_NAME}: {e}"))?;
-    if canonical.parent() != Some(dir) {
-        return Err(format!("{WORKER_NAME} resolved outside Contents/MacOS"));
+    if canonical.parent() != Some(dir.as_path()) {
+        return Err(format!(
+            "{WORKER_NAME} resolved outside Contents/Frameworks"
+        ));
     }
     Ok(canonical)
+}
+
+fn load_error() -> String {
+    // SAFETY: `dlerror` returns null or a NUL-terminated string that stays
+    // valid until the next dl call on this thread.
+    unsafe {
+        let text = libc::dlerror();
+        if text.is_null() {
+            "unknown error".to_owned()
+        } else {
+            CStr::from_ptr(text).to_string_lossy().into_owned()
+        }
+    }
 }
 
 fn fail(msg: &str) -> ! {
@@ -73,34 +94,29 @@ fn main() {
         Err(e) => fail(&e),
     };
 
-    // Enter the immutable kernel Seatbelt sandbox BEFORE exec'ing the worker.
-    // Fails closed if the kernel rejects the policy.
-    if let Err(e) = appshots_sandbox::enter_gui_launcher(&worker) {
-        fail(&e);
-    }
-
     let c_worker = match CString::new(worker.as_os_str().as_bytes()) {
         Ok(s) => s,
         Err(_) => fail("worker path contains interior NUL"),
     };
 
-    let mut c_args: Vec<CString> = Vec::new();
-    c_args.push(c_worker.clone());
-    for arg in std::env::args_os().skip(1) {
-        match CString::new(arg.as_bytes()) {
-            Ok(s) => c_args.push(s),
-            Err(_) => fail("argument contains interior NUL"),
-        }
+    // Enter the immutable kernel Seatbelt sandbox BEFORE loading the worker.
+    // Fails closed if the kernel rejects the policy.
+    if let Err(e) = appshots_sandbox::enter_gui_launcher() {
+        fail(&e);
     }
-    let mut argv: Vec<*const c_char> = c_args.iter().map(|s| s.as_ptr()).collect();
-    argv.push(std::ptr::null());
 
-    // SAFETY: `c_worker`, `argv`, and `environ` are valid NUL-terminated
-    // pointer arrays. `execve` replaces this process image in-place while
-    // preserving the active kernel Seatbelt sandbox.
+    // SAFETY: `c_worker` is a validated absolute path inside this bundle. Its
+    // frameworks initialize here, already confined. The library exports
+    // `appshots_main` with this exact signature and is never unloaded.
     unsafe {
-        libc::execve(c_worker.as_ptr(), argv.as_ptr(), environ);
+        let library = libc::dlopen(c_worker.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL);
+        if library.is_null() {
+            fail(&format!("cannot load {WORKER_NAME}: {}", load_error()));
+        }
+        let entry = libc::dlsym(library, WORKER_ENTRY.as_ptr());
+        if entry.is_null() {
+            fail(&format!("cannot start {WORKER_NAME}: {}", load_error()));
+        }
+        std::mem::transmute::<*mut libc::c_void, extern "C" fn()>(entry)();
     }
-    let err = std::io::Error::last_os_error();
-    fail(&format!("execve({WORKER_NAME}) failed: {err}"));
 }

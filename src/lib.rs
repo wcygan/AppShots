@@ -6,5 +6,6 @@ pub mod destination;
 pub mod files;
 #[path = "ui/indicator.rs"]
 pub mod indicator;
+pub mod login;
 pub mod settings;
 pub mod video;

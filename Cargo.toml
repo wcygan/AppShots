@@ -4,6 +4,7 @@ members = [
     "crates/appshots-core",
     "crates/appshots-sandbox",
     "crates/appshots-launcher",
+    "crates/appshots-worker",
 ]
 resolver = "3"
 
@@ -13,7 +14,12 @@ version = "0.5.0"
 edition = "2024"
 license = "MIT"
 publish = false
-default-run = "appshots"
+default-run = "appshots-cli"
+autobins = false
+
+[[bin]]
+name = "appshots-cli"
+path = "src/bin/appshots-cli/main.rs"
 
 [dependencies]
 appshots-core = { path = "crates/appshots-core" }

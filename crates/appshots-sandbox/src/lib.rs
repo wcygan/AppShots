@@ -109,11 +109,7 @@ fn append_write_subpath(out: &mut String, path: &Path) -> Result<(), String> {
 }
 
 /// Render the Seatbelt SBPL profile from the formally modeled policy.
-pub fn render_profile(
-    kind: ProfileKind,
-    worker_path: Option<&Path>,
-    paths: &Paths,
-) -> Result<String, String> {
+pub fn render_profile(kind: ProfileKind, paths: &Paths) -> Result<String, String> {
     let mut sbpl = String::from("(version 1)\n(allow default)\n");
 
     // 1. Default-deny ALL socket networking (IPv4, IPv6, TCP, UDP, Unix sockets
@@ -147,19 +143,13 @@ pub fn render_profile(
     }
     sbpl.push_str(")\n");
 
-    // 3. Deny process spawning (fork + exec), allowing only the single sibling
-    //    worker binary in GuiLauncher mode.
+    // 3. Deny process spawning (fork + exec). The launcher loads its worker
+    //    library in-process, so neither profile needs an exception.
     assert!(evaluate(kind, SandboxOp::ProcessFork) == Decision::Deny);
+    assert!(evaluate(kind, SandboxOp::ProcessExecWorker) == Decision::Deny);
     assert!(evaluate(kind, SandboxOp::ProcessExecOther) == Decision::Deny);
     sbpl.push_str("(deny process-fork)\n");
     sbpl.push_str("(deny process-exec)\n");
-    if evaluate(kind, SandboxOp::ProcessExecWorker) == Decision::Allow {
-        let worker = worker_path.ok_or("GuiLauncher profile requires canonical worker path")?;
-        let canonical = fs::canonicalize(worker)
-            .map_err(|e| format!("worker binary missing ({}): {e}", worker.display()))?;
-        let s = validated_sbpl_str(&canonical)?;
-        let _ = writeln!(sbpl, "(allow process-exec (literal \"{s}\"))");
-    }
 
     // 4. Confine filesystem writes to AppShots's private capture directory and
     //    minimal Apple framework caches, preventing persistence drops (e.g.
@@ -219,10 +209,10 @@ pub fn apply_profile(sbpl: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Enter the strict GUI offline sandbox before `execve`ing `AppShotsWorker`.
-pub fn enter_gui_launcher(worker_path: &Path) -> Result<(), String> {
+/// Enter the strict GUI offline sandbox before loading the worker library.
+pub fn enter_gui_launcher() -> Result<(), String> {
     let paths = Paths::discover()?;
-    let sbpl = render_profile(ProfileKind::GuiLauncher, Some(worker_path), &paths)?;
+    let sbpl = render_profile(ProfileKind::GuiLauncher, &paths)?;
     apply_profile(&sbpl)
 }
 
@@ -230,7 +220,7 @@ pub fn enter_gui_launcher(worker_path: &Path) -> Result<(), String> {
 /// local Unix domain sockets and denying all IP sockets, DNS, fork, and exec).
 pub fn enter_cli() -> Result<(), String> {
     let paths = Paths::discover()?;
-    let sbpl = render_profile(ProfileKind::CliSession, None, &paths)?;
+    let sbpl = render_profile(ProfileKind::CliSession, &paths)?;
     apply_profile(&sbpl)
 }
 
@@ -413,8 +403,17 @@ mod tests {
     #[test]
     fn gui_sandbox_blocks_network_mdns_fork_exec_and_arbitrary_writes_while_allowing_app_temp() {
         run_in_forked_child(|| {
-            enter_gui_launcher(Path::new("/usr/bin/true"))?;
+            enter_gui_launcher()?;
             verify_offline_confinement()?;
+
+            let program = c"/usr/bin/true";
+            let argv = [program.as_ptr(), ptr::null()];
+            // SAFETY: valid NUL-terminated arguments. Success would replace
+            // this child and exit 0, so report that through the exit code.
+            unsafe { libc::execv(c"/usr/bin/false".as_ptr(), argv.as_ptr()) };
+            if std::io::Error::last_os_error().raw_os_error() != Some(libc::EPERM) {
+                return Err("GUI sandbox unexpectedly allowed exec".into());
+            }
 
             // Even a CLI-style Unix socket must be blocked in GUI mode.
             let cli_sock = format!("/private/tmp/appshots-gui-denied-{}", std::process::id());

@@ -11,7 +11,7 @@ fi
 app="$1"
 cli="${2:-}"
 launcher="$app/Contents/MacOS/AppShots"
-worker="$app/Contents/MacOS/AppShotsWorker"
+worker="$app/Contents/Frameworks/libappshots_worker.dylib"
 
 fail() {
     echo "AUDIT FAILED: $*" >&2
@@ -22,7 +22,9 @@ check_otool_allowlist() {
     bin="$1"
     allow_regex="$2"
     label="$3"
-    libs=$(otool -L "$bin" | tail -n +2 | awk '{print $1}')
+    # A dylib lists its own install name first. Drop only that exact line.
+    id=$(otool -D "$bin" | tail -n +2)
+    libs=$(otool -L "$bin" | tail -n +2 | awk -v id="$id" '$1 != id {print $1}')
     bad=$(printf '%s\n' "$libs" | grep -Ev "$allow_regex" || true)
     if [ -n "$bad" ]; then
         fail "$label links non-allowlisted libraries:
@@ -51,20 +53,20 @@ check_nm_required() {
 }
 
 [ -f "$launcher" ] || fail "missing launcher executable: $launcher"
-[ -f "$worker" ] || fail "missing worker executable: $worker"
+[ -f "$worker" ] || fail "missing worker library: $worker"
 
 # 1. Launcher must link ZERO Apple frameworks (only libSystem + libiconv).
 LAUNCHER_ALLOW='^(/usr/lib/libSystem\.B\.dylib|/usr/lib/libiconv\.2\.dylib)$'
 check_otool_allowlist "$launcher" "$LAUNCHER_ALLOW" "AppShots launcher"
 check_nm_required "$launcher" "_sandbox_init" "AppShots launcher"
-check_nm_required "$launcher" "_execve" "AppShots launcher"
-check_nm_forbidden "$launcher" '^_(socket|connect|bind|listen|accept|send|sendto|sendmsg|recv|recvfrom|recvmsg|getaddrinfo|gethostbyname|getnameinfo|fork|vfork|posix_spawn|popen|system|dlopen|dlsym|nw_|CFStream|CFSocket|NSURLSession)' "AppShots launcher"
+check_nm_required "$launcher" "_dlopen" "AppShots launcher"
+check_nm_forbidden "$launcher" '^_(socket|connect|bind|listen|accept|send|sendto|sendmsg|recv|recvfrom|recvmsg|getaddrinfo|gethostbyname|getnameinfo|fork|vfork|exec|posix_spawn|popen|system|nw_|CFStream|CFSocket|NSURLSession)' "AppShots launcher"
 
 # 2. GUI Worker must link ONLY minimal local capture/UI/media frameworks and
 #    ZERO network, DNS, socket, or subprocess symbols.
 WORKER_ALLOW='^(/usr/lib/libSystem\.B\.dylib|/usr/lib/libiconv\.2\.dylib|/usr/lib/libobjc\.A\.dylib|/System/Library/Frameworks/(Accelerate|AppKit|ApplicationServices|AVFAudio|AVFoundation|AVKit|Carbon|CoreFoundation|CoreGraphics|CoreMedia|CoreVideo|Foundation|ImageIO|QuartzCore|ScreenCaptureKit|ServiceManagement)\.framework/Versions/[A-Z]/[^/]+)$'
-check_otool_allowlist "$worker" "$WORKER_ALLOW" "AppShotsWorker"
-check_nm_forbidden "$worker" '^_(socket|connect|bind|listen|accept|send|sendto|sendmsg|recv|recvfrom|recvmsg|getaddrinfo|gethostbyname|getnameinfo|fork|vfork|exec|posix_spawn|popen|system|nw_|CFStream|CFSocket|NSURLSession)' "AppShotsWorker"
+check_otool_allowlist "$worker" "$WORKER_ALLOW" "AppShots worker"
+check_nm_forbidden "$worker" '^_(socket|connect|bind|listen|accept|send|sendto|sendmsg|recv|recvfrom|recvmsg|getaddrinfo|gethostbyname|getnameinfo|fork|vfork|exec|posix_spawn|popen|system|nw_|CFStream|CFSocket|NSURLSession)' "AppShots worker"
 
 # 3. Optional CLI binary check (Seatbelt-confined; allows local Unix sockets only).
 if [ -n "$cli" ] && [ -f "$cli" ]; then
@@ -90,7 +92,7 @@ if printf '%s\n' "$entitlements" | grep -Eq 'com\.apple\.security\.network\.(cli
 fi
 
 echo "AUDIT PASSED: $app"
-echo "  launcher : 0 Apple frameworks, _sandbox_init + _execve verified"
+echo "  launcher : 0 Apple frameworks, _sandbox_init + _dlopen verified, 0 exec symbols"
 echo "  worker   : allowlisted local frameworks only, 0 socket/DNS/exec symbols"
 if [ -n "$cli" ] && [ -f "$cli" ]; then
     echo "  cli      : allowlisted local frameworks only, _sandbox_init verified, 0 DNS/exec symbols"

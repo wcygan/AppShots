@@ -3,19 +3,18 @@ use crate::shortcut::{Binding, KEYS, MODIFIERS, Shortcut};
 use appshots::{
     context::{Media, Shot},
     destination::Destination,
+    login::{self, Login},
 };
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::*;
 use objc2_av_foundation::AVPlayer;
 use objc2_av_kit::AVPlayerView;
 use objc2_foundation::{NSSize, NSString, NSURL, ns_string};
-use objc2_service_management::{SMAppService, SMAppServiceStatus};
 
 pub fn refresh_login(item: &NSMenuItem) {
-    // SAFETY: the signed main bundle is its own login item on macOS 13+.
-    let status = unsafe { SMAppService::mainAppService().status() };
-    item.setState((status == SMAppServiceStatus::Enabled).into());
-    item.setTitle(if status == SMAppServiceStatus::RequiresApproval {
+    let status = login::status();
+    item.setState((status == Login::On).into());
+    item.setTitle(if status == Login::NeedsApproval {
         ns_string!("Approve Launch at Login…")
     } else {
         ns_string!("Launch at Login")
@@ -23,18 +22,7 @@ pub fn refresh_login(item: &NSMenuItem) {
 }
 
 pub fn toggle_login(item: &NSMenuItem) {
-    // SAFETY: only act on the calling app, from the user's menu action.
-    let ok = unsafe {
-        let service = SMAppService::mainAppService();
-        match service.status() {
-            SMAppServiceStatus::Enabled => service.unregisterAndReturnError().is_ok(),
-            SMAppServiceStatus::RequiresApproval => {
-                SMAppService::openSystemSettingsLoginItems();
-                true
-            }
-            _ => service.registerAndReturnError().is_ok(),
-        }
-    };
+    let ok = login::toggle();
     refresh_login(item);
     if !ok {
         let alert = NSAlert::new(item.mtm());
